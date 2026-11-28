@@ -1,6 +1,6 @@
 ---
-date_published: 2026-11-15
-date_modified: 2026-11-15
+date_published: 2026-11-27
+date_modified: 2026-11-27
 canonical_url: https://ike.network/ike-platform/ike-workspace-maven-plugin/distribution-management.html
 ---
 

@@ -149,6 +149,7 @@ public class FeatureStartSiblingDraftMojo extends AbstractWorkspaceMojo {
         preflight.add(baseBranchPreflight(primaryRoot, base));
 
         List<String> unmaterialized = new ArrayList<>();
+        List<String> cloned = new ArrayList<>();
         for (String name : sorted) {
             Subproject sub = graph.manifest().subprojects().get(name);
             File comp = new File(primaryRoot, name);
@@ -167,8 +168,19 @@ public class FeatureStartSiblingDraftMojo extends AbstractWorkspaceMojo {
                     continue;
                 }
                 unmaterialized.add(name);
+            } else {
+                cloned.add(name);
             }
             planRows.add(new String[]{name, "clone + branch", versionLabel});
+        }
+
+        // The publish removes intra-reactor version pins in every cloned
+        // member and commits that; preview it from the primary, which is on
+        // the base the clones are cut from — draft reports only, including
+        // the versions it keeps and why (IKE-Network/ike-issues#1137).
+        if (!skipVersion && !cloned.isEmpty()) {
+            new FeatureStartSupport(getLog()).removeIntraReactorPins(
+                    primaryRoot, cloned, false);
         }
         preflight.add(new Preflight(
                 "Every member is materialized in the primary",

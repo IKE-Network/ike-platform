@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -108,7 +109,110 @@ class FeatureStartSiblingDraftTest {
         assertThat(report).contains("**Base:** `feature/wip`");
     }
 
+    @Test
+    void draft_previewsPinRemoval_andSaysWhichVersionsItKeeps() throws Exception {
+        // The publish commits "build: remove intra-reactor version pins" in
+        // every cloned member; the draft says so beforehand, and names the
+        // versions it keeps because Maven 4 would not infer them
+        // (IKE-Network/ike-issues#1137).
+        Path libA = primary.resolve("lib-a");
+        Path integration = writeReactor(libA);
+        String integrationPom = Files.readString(integration, StandardCharsets.UTF_8);
+        String headBefore = execCapture(libA, "git", "rev-parse", "HEAD");
+
+        List<String> lines = new ArrayList<>();
+        FeatureStartSiblingDraftMojo mojo = new FeatureStartSiblingDraftMojo();
+        TestLog.injectInto(mojo, new TestLog() {
+            @Override
+            public void info(CharSequence message) {
+                lines.add(message.toString());
+            }
+        });
+        mojo.manifest = primary.resolve("workspace.yaml").toFile();
+        mojo.feature = "jira-456";
+
+        mojo.execute();
+
+        assertThat(lines).anySatisfy(line -> assertThat(line)
+                .contains("[draft] lib-a/sub-integration/pom.xml")
+                .contains("intra-reactor pin sub-api ${project.version} would be removed"));
+        assertThat(lines).anySatisfy(line -> assertThat(line)
+                .contains("lib-a/sub-integration/pom.xml")
+                .contains("sub-core ${project.version} is kept")
+                .contains("its groupId ${project.groupId} is not literal"));
+        assertThat(lines).noneMatch(line -> line.contains("sub-core ${project.version} would be removed"));
+
+        // A preview: the member's POM and head are as they were.
+        assertThat(Files.readString(integration, StandardCharsets.UTF_8)).isEqualTo(integrationPom);
+        assertThat(execCapture(libA, "git", "rev-parse", "HEAD")).isEqualTo(headBefore);
+        assertThat(execCapture(libA, "git", "status", "--porcelain")).isEmpty();
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────
+
+    /**
+     * Rewrites a member as a 4.1.0 reactor of sub-core, sub-api and
+     * sub-integration, and commits it. sub-integration depends on sub-api
+     * by its literal groupId and on sub-core by {@code ${project.groupId}},
+     * both at {@code ${project.version}}.
+     *
+     * @param member the member's directory in the primary
+     * @return sub-integration's POM
+     */
+    private Path writeReactor(Path member) throws Exception {
+        String head = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <project xmlns="http://maven.apache.org/POM/4.1.0">
+                    <modelVersion>4.1.0</modelVersion>
+                """;
+        String parent = """
+                    <parent>
+                        <groupId>com.test</groupId>
+                        <artifactId>lib-a</artifactId>
+                        <version>1.0.0-SNAPSHOT</version>
+                    </parent>
+                """;
+        Files.writeString(member.resolve("pom.xml"), head + """
+                    <groupId>com.test</groupId>
+                    <artifactId>lib-a</artifactId>
+                    <version>1.0.0-SNAPSHOT</version>
+                    <packaging>pom</packaging>
+                    <subprojects>
+                        <subproject>sub-core</subproject>
+                        <subproject>sub-api</subproject>
+                        <subproject>sub-integration</subproject>
+                    </subprojects>
+                </project>
+                """, StandardCharsets.UTF_8);
+        for (String sub : List.of("sub-core", "sub-api")) {
+            Files.createDirectories(member.resolve(sub));
+            Files.writeString(member.resolve(sub).resolve("pom.xml"), head + parent
+                    + "    <artifactId>" + sub + "</artifactId>\n</project>\n",
+                    StandardCharsets.UTF_8);
+        }
+        Path integration = member.resolve("sub-integration").resolve("pom.xml");
+        Files.createDirectories(integration.getParent());
+        Files.writeString(integration, head + parent + """
+                    <artifactId>sub-integration</artifactId>
+                    <dependencies>
+                        <dependency>
+                            <groupId>com.test</groupId>
+                            <artifactId>sub-api</artifactId>
+                            <version>${project.version}</version>
+                        </dependency>
+                        <dependency>
+                            <groupId>${project.groupId}</groupId>
+                            <artifactId>sub-core</artifactId>
+                            <version>${project.version}</version>
+                        </dependency>
+                    </dependencies>
+                </project>
+                """, StandardCharsets.UTF_8);
+        execCapture(member, "git", "add", ".");
+        execCapture(member, "git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                "commit", "-m", "Make lib-a a reactor with intra-reactor dependencies");
+        return integration;
+    }
 
     private String branch(Path repo) throws Exception {
         return execCapture(repo, "git", "rev-parse", "--abbrev-ref", "HEAD");

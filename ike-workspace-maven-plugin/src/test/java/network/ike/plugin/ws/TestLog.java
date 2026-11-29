@@ -34,6 +34,17 @@ public class TestLog implements Log {
      * @param mojo the Mojo to inject into
      */
     public static void injectInto(Object mojo) {
+        injectInto(mojo, new TestLog());
+    }
+
+    /**
+     * Inject the given Log into an existing Mojo's private {@code log}
+     * field — for a test that reads what the goal logs.
+     *
+     * @param mojo the Mojo to inject into
+     * @param log  the Log the Mojo is to write to
+     */
+    public static void injectInto(Object mojo, Log log) {
         try {
             // Walk up the class hierarchy to find the log field
             Class<?> cls = mojo.getClass();
@@ -42,7 +53,7 @@ public class TestLog implements Log {
                     Field field = cls.getDeclaredField("log");
                     if (field.getType().isAssignableFrom(Log.class)) {
                         field.setAccessible(true);
-                        field.set(mojo, new TestLog());
+                        field.set(mojo, log);
                         return;
                     }
                 } catch (NoSuchFieldException ignored) {

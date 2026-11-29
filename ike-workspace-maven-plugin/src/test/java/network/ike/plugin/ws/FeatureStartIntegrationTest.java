@@ -7,6 +7,10 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -246,8 +250,8 @@ class FeatureStartIntegrationTest {
 
     /**
      * Rewrites lib-a as a reactor with two subprojects — sub-core, and
-     * sub-integration, which depends on sub-core — all at
-     * {@code modelVersion}, and commits it.
+     * sub-integration, which depends on sub-core by its literal groupId
+     * {@code com.test} — all at {@code modelVersion}, and commits it.
      *
      * @param modelVersion    the model version of every POM, e.g. "4.1.0"
      * @param rootManagement  a {@code <dependencyManagement>} block for the
@@ -257,6 +261,29 @@ class FeatureStartIntegrationTest {
      * @return sub-integration's directory
      */
     private Path writeLibAReactor(String modelVersion, String rootManagement,
+                                  String dependencyVersion) throws Exception {
+        return writeLibAReactor(modelVersion, rootManagement, "com.test", null,
+                dependencyVersion);
+    }
+
+    /**
+     * Rewrites lib-a as a reactor with two subprojects — sub-core, and
+     * sub-integration, which depends on sub-core — all at
+     * {@code modelVersion}, and commits it.
+     *
+     * @param modelVersion      the model version of every POM, e.g. "4.1.0"
+     * @param rootManagement    a {@code <dependencyManagement>} block for the
+     *                          root POM, or empty
+     * @param dependencyGroupId the groupId sub-integration writes on its
+     *                          sub-core dependency, or null to write none
+     * @param coreGroupId       sub-core's own groupId, or null to inherit
+     *                          {@code com.test} from lib-a
+     * @param dependencyVersion the version sub-integration declares on
+     *                          sub-core, e.g. "1.0.0-SNAPSHOT"
+     * @return sub-integration's directory
+     */
+    private Path writeLibAReactor(String modelVersion, String rootManagement,
+                                  String dependencyGroupId, String coreGroupId,
                                   String dependencyVersion) throws Exception {
         Path libA = tempDir.resolve("lib-a");
         String namespace = "http://maven.apache.org/POM/" + modelVersion;
@@ -287,9 +314,11 @@ class FeatureStartIntegrationTest {
                         <artifactId>lib-a</artifactId>
                         <version>1.0.0-SNAPSHOT</version>
                     </parent>
-                    <artifactId>sub-core</artifactId>
+                    %s<artifactId>sub-core</artifactId>
                 </project>
-                """.formatted(namespace, modelVersion), StandardCharsets.UTF_8);
+                """.formatted(namespace, modelVersion,
+                        coreGroupId == null ? "" : "<groupId>" + coreGroupId + "</groupId>"),
+                StandardCharsets.UTF_8);
 
         Path subInteg = libA.resolve("sub-integration");
         Files.createDirectories(subInteg);
@@ -305,14 +334,15 @@ class FeatureStartIntegrationTest {
                     <artifactId>sub-integration</artifactId>
                     <dependencies>
                         <dependency>
-                            <groupId>com.test</groupId>
-                            <artifactId>sub-core</artifactId>
+                            %s<artifactId>sub-core</artifactId>
                             <version>%s</version>
                             <scope>test</scope>
                         </dependency>
                     </dependencies>
                 </project>
-                """.formatted(namespace, modelVersion, dependencyVersion), StandardCharsets.UTF_8);
+                """.formatted(namespace, modelVersion,
+                        dependencyGroupId == null ? "" : "<groupId>" + dependencyGroupId + "</groupId>",
+                        dependencyVersion), StandardCharsets.UTF_8);
 
         exec(libA, "git", "add", ".");
         exec(libA, "git", "commit", "-m", "Add submodules with an intra-reactor dependency");
@@ -396,6 +426,120 @@ class FeatureStartIntegrationTest {
                 rootPom.indexOf("</dependencyManagement>"));
         assertThat(managed).contains("<artifactId>sub-core</artifactId>")
                 .contains("<version>${project.version}</version>");
+    }
+
+    // Maven 4 infers a reactor module's version only from the groupId as
+    // written, before interpolation. Checked with Maven 4.0.0-rc-7 on a
+    // two-module 4.1.0 reactor: a literal groupId (the module's own, also
+    // when it differs from the root's) builds without a version;
+    // ${project.groupId}, ${project.parent.groupId} and a literal of another
+    // group stop with 'dependencies.dependency.version' ... is missing
+    // (IKE-Network/ike-issues#1137: tinkar-core's importer-loinc, twice).
+
+    @Test
+    void classifyDependency_removesOnlyWhatMaven4Infers() {
+        Map<String, Set<String>> modules = Map.of(
+                "lib-a", Set.of("com.test"),
+                "sub-core", Set.of("com.test"));
+
+        assertThat(FeatureStartSupport.classifyDependency("com.test", "sub-core", modules))
+                .as("literal groupId of the module")
+                .isEqualTo(FeatureStartSupport.ReactorDependency.PIN);
+        assertThat(FeatureStartSupport.classifyDependency("${project.groupId}", "sub-core", modules))
+                .as("groupId written as a property")
+                .isEqualTo(FeatureStartSupport.ReactorDependency.PROPERTY_GROUP);
+        assertThat(FeatureStartSupport.classifyDependency("${project.parent.groupId}", "sub-core", modules))
+                .as("parent groupId written as a property")
+                .isEqualTo(FeatureStartSupport.ReactorDependency.PROPERTY_GROUP);
+        assertThat(FeatureStartSupport.classifyDependency("org.other", "sub-core", modules))
+                .as("the same artifactId in another group")
+                .isEqualTo(FeatureStartSupport.ReactorDependency.EXTERNAL);
+        assertThat(FeatureStartSupport.classifyDependency(null, "sub-core", modules))
+                .as("no groupId written")
+                .isEqualTo(FeatureStartSupport.ReactorDependency.NO_GROUP);
+        assertThat(FeatureStartSupport.classifyDependency("com.test", "junit", modules))
+                .as("not a reactor artifactId")
+                .isEqualTo(FeatureStartSupport.ReactorDependency.EXTERNAL);
+    }
+
+    @Test
+    void featureStart_keepsVersionWhenGroupIdIsAProperty() throws Exception {
+        Path subInteg = writeLibAReactor("4.1.0", "", "${project.groupId}", null,
+                "${project.version}");
+
+        startFeature("property-group-test");
+
+        assertThat(subCoreDependency(subInteg))
+                .contains("<groupId>${project.groupId}</groupId>")
+                .contains("<version>${project.version}</version>");
+    }
+
+    @Test
+    void featureStart_keepsVersionOfSameArtifactIdInAnotherGroup() throws Exception {
+        // org.other:sub-core is another artifact, not the reactor's com.test:sub-core.
+        Path subInteg = writeLibAReactor("4.1.0", "", "org.other", null, "2.0");
+
+        startFeature("other-group-test");
+
+        assertThat(subCoreDependency(subInteg)).contains("<version>2.0</version>");
+    }
+
+    @Test
+    void featureStart_removesPinNamingModuleByItsOwnLiteralGroupId() throws Exception {
+        // sub-core declares a groupId of its own; Maven 4 infers the version
+        // under that groupId, not the root's.
+        Path subInteg = writeLibAReactor("4.1.0", "", "com.test.core", "com.test.core",
+                "1.0.0-SNAPSHOT");
+
+        startFeature("own-group-test");
+
+        assertThat(subCoreDependency(subInteg)).doesNotContain("<version>");
+    }
+
+    @Test
+    void featureStart_keepsVersionWhenNoGroupIdIsWritten() throws Exception {
+        Path subInteg = writeLibAReactor("4.1.0", "", null, null, "${project.version}");
+
+        startFeature("no-group-test");
+
+        assertThat(subCoreDependency(subInteg)).contains("<version>${project.version}</version>");
+    }
+
+    @Test
+    void intraReactorPins_draftAndPublishSayWhyAPropertyGroupVersionIsKept() throws Exception {
+        writeLibAReactor("4.1.0", "", "${project.groupId}", null, "${project.version}");
+        Path libA = tempDir.resolve("lib-a");
+        String headBefore = execCapture(libA, "git", "rev-parse", "HEAD");
+        List<String> lines = new ArrayList<>();
+        FeatureStartSupport support = new FeatureStartSupport(new TestLog() {
+            @Override
+            public void info(CharSequence message) {
+                lines.add(message.toString());
+            }
+        });
+
+        support.removeIntraReactorPins(tempDir.toFile(), List.of("lib-a"), false);
+        support.removeIntraReactorPins(tempDir.toFile(), List.of("lib-a"), true);
+
+        assertThat(lines)
+                .filteredOn(line -> line.contains("sub-core ${project.version} is kept"))
+                .as("one line from the draft, one from the publish")
+                .hasSize(2)
+                .allSatisfy(line -> assertThat(line)
+                        .contains("lib-a/sub-integration/pom.xml")
+                        .contains("its groupId ${project.groupId} is not literal"));
+        assertThat(lines).noneMatch(line -> line.contains("removed intra-reactor pin")
+                || line.contains("would be removed"));
+        assertThat(execCapture(libA, "git", "rev-parse", "HEAD"))
+                .as("nothing to commit")
+                .isEqualTo(headBefore);
+    }
+
+    /** The sub-core dependency entry in sub-integration's POM, from its artifactId on. */
+    private static String subCoreDependency(Path subInteg) throws Exception {
+        String integPom = Files.readString(subInteg.resolve("pom.xml"), StandardCharsets.UTF_8);
+        int start = integPom.lastIndexOf("<dependency>", integPom.indexOf("<artifactId>sub-core</artifactId>"));
+        return integPom.substring(start, integPom.indexOf("</dependency>", start));
     }
 
     // ── --affected subset (IKE-Network/ike-issues#499) ───────────────

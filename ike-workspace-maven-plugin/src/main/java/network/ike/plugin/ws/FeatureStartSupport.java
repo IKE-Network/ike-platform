@@ -559,13 +559,31 @@ final class FeatureStartSupport {
      * the same reactor — the reactor resolves versions automatically,
      * so explicit pins are redundant and cause cascade issues.
      *
-     * <p>Only a {@code <dependencies>} entry in a POM Maven 4 infers
-     * reactor versions for (model version 4.1.0 or later, see
-     * {@link #infersReactorVersions}) is a pin. A 4.0.0 POM gets no
-     * inference, so its versions are the only declaration and stay; a
-     * {@code <dependencyManagement>} version is a declaration too, read
-     * by whatever imports or inherits the POM, and always stays
-     * (IKE-Network/ike-issues#1137).
+     * <p>A version is removed only where Maven 4 infers it, because
+     * anywhere else it is the only declaration and removing it breaks
+     * every build of that repository on its own with {@code
+     * 'dependencies.dependency.version' ... is missing}
+     * (IKE-Network/ike-issues#1137):
+     * <ul>
+     *   <li>Only a {@code <dependencies>} entry in a POM Maven 4 infers
+     *       reactor versions for (model version 4.1.0 or later, see
+     *       {@link #infersReactorVersions}) is a pin. A 4.0.0 POM gets
+     *       no inference, so its versions stay; a {@code
+     *       <dependencyManagement>} version is a declaration too, read
+     *       by whatever imports or inherits the POM, and always
+     *       stays.</li>
+     *   <li>The dependency's groupId, as written, must be a literal
+     *       equal to the groupId of the reactor module with that
+     *       artifactId (see {@link #classifyDependency}). Maven 4 looks
+     *       the module up by the raw groupId, before interpolation, so
+     *       a groupId written as a property ({@code ${project.groupId}})
+     *       gets no inference: its version stays, unless something
+     *       else, such as an imported BOM, manages it. A literal groupId
+     *       of another group names another artifact, not the module.
+     *       A dependency that writes no groupId keeps its version
+     *       too.</li>
+     * </ul>
+     * Draft and publish alike say which versions are kept and why.
      *
      * <p>In draft mode, reports what would be removed. In publish mode,
      * removes the pins and commits the changes.
@@ -584,15 +602,14 @@ final class FeatureStartSupport {
             if (!rootPom.exists()) continue;
 
             try {
-                // Build the set of all reactor artifactIds by walking
-                // the subproject tree from the subproject root POM.
+                // Map every reactor module's artifactId to its groupId by
+                // walking the subproject tree from the subproject root POM.
                 PomModel rootModel = PomModel.parse(rootPom.toPath());
-                String reactorGroupId = rootModel.groupId();
-                Set<String> reactorArtifacts = new LinkedHashSet<>();
-                collectReactorArtifacts(subDir.toPath(), rootModel,
-                        reactorArtifacts);
+                Map<String, Set<String>> reactorModules = new LinkedHashMap<>();
+                collectReactorModules(subDir.toPath(), rootModel, null,
+                        reactorModules);
 
-                if (reactorArtifacts.size() <= 1) continue;  // no submodules
+                if (reactorModules.size() <= 1) continue;  // no submodules
 
                 // Scan all POMs for pinned intra-reactor dependencies
                 List<File> allPoms = ReleaseSupport.findPomFiles(subDir);
@@ -603,9 +620,12 @@ final class FeatureStartSupport {
                     String content = model.content();
                     String updated = content;
 
+                    String relPath = subDir.toPath()
+                            .relativize(pom.toPath()).toString();
+
                     if (!infersReactorVersions(model)) {
-                        if (hasIntraReactorVersion(model, reactorArtifacts)) {
-                            log.info("    " + name + "/" + subDir.toPath().relativize(pom.toPath())
+                        if (hasIntraReactorVersion(model, reactorModules)) {
+                            log.info("    " + name + "/" + relPath
                                     + ": model version below 4.1.0 — Maven 4 does not infer its"
                                     + " reactor versions, so they are kept");
                         }
@@ -616,17 +636,25 @@ final class FeatureStartSupport {
                         String version = dep.getVersion();
                         if (version == null) continue;
 
-                        // Check if this dependency is a reactor sibling
-                        // — any explicit <version> is redundant, whether
-                        // literal ("1.0.0-SNAPSHOT") or property-based
-                        // ("${project.version}")
+                        // A pin may be literal ("1.0.0-SNAPSHOT") or a
+                        // property ("${project.version}"); what decides is
+                        // whether Maven 4 infers the version in its place.
                         String depGroupId = dep.getGroupId();
-                        if (depGroupId == null) depGroupId = reactorGroupId;
-                        if (!reactorArtifacts.contains(dep.getArtifactId())) continue;
-
-                        // Found an intra-reactor pin
-                        String relPath = subDir.toPath()
-                                .relativize(pom.toPath()).toString();
+                        ReactorDependency kind = classifyDependency(
+                                depGroupId, dep.getArtifactId(), reactorModules);
+                        if (kind == ReactorDependency.EXTERNAL) continue;
+                        if (kind != ReactorDependency.PIN) {
+                            // The version is the only declaration: say so, draft and publish alike.
+                            log.info("    " + name + "/" + relPath + ": "
+                                    + dep.getArtifactId() + " " + version + " is kept — "
+                                    + (kind == ReactorDependency.PROPERTY_GROUP
+                                            ? "its groupId " + depGroupId + " is not literal, and"
+                                                    + " Maven 4 infers a reactor version only from"
+                                                    + " a literal groupId"
+                                            : "the dependency writes no groupId, and only one"
+                                                    + " with a literal groupId is removed"));
+                            continue;
+                        }
 
                         if (publish) {
                             updated = PomModel.removeDependencyVersion(
@@ -704,32 +732,88 @@ final class FeatureStartSupport {
         return true;
     }
 
-    private static boolean hasIntraReactorVersion(PomModel model, Set<String> reactorArtifacts) {
-        return model.model().getDependencies().stream()
-                .anyMatch(dep -> dep.getVersion() != null && reactorArtifacts.contains(dep.getArtifactId()));
+    /**
+     * What a versioned {@code <dependencies>} entry is to the reactor it
+     * sits in, as far as removing its version goes.
+     */
+    enum ReactorDependency {
+        /** Not a module of this reactor: its version is none of our business. */
+        EXTERNAL,
+        /** A reactor module named by its literal groupId: Maven 4 infers the version. */
+        PIN,
+        /** A reactor artifactId whose groupId is written as a property: the version stays. */
+        PROPERTY_GROUP,
+        /** A reactor artifactId with no groupId written: the version stays. */
+        NO_GROUP
     }
 
     /**
-     * Recursively collect all artifactIds in a reactor tree by walking
-     * the {@code <subprojects>} (or {@code <modules>}) declarations.
+     * Classify a dependency by its groupId and artifactId as written in the
+     * POM, before any interpolation. Maven 4 infers an intra-reactor
+     * dependency's version by looking the module up under that raw groupId,
+     * so only a literal groupId equal to the module's own makes the version
+     * redundant. A groupId written as a property, such as {@code
+     * ${project.groupId}} or {@code ${project.parent.groupId}}, finds no
+     * module, and with its version removed the build stops with {@code
+     * 'dependencies.dependency.version' ... is missing} — the version is the
+     * only declaration unless a {@code <dependencyManagement>} (such as an
+     * imported BOM) supplies one (IKE-Network/ike-issues#1137). A literal
+     * groupId of another group names another artifact.
+     *
+     * @param rawGroupId     the dependency's groupId as written, or null
+     * @param artifactId     the dependency's artifactId
+     * @param reactorModules each reactor module's artifactId mapped to its groupIds
+     * @return how the dependency relates to the reactor
+     */
+    static ReactorDependency classifyDependency(String rawGroupId, String artifactId,
+                                                Map<String, Set<String>> reactorModules) {
+        Set<String> moduleGroups = reactorModules.get(artifactId);
+        if (moduleGroups == null) return ReactorDependency.EXTERNAL;
+        if (rawGroupId == null || rawGroupId.isBlank()) return ReactorDependency.NO_GROUP;
+        if (rawGroupId.contains("${")) return ReactorDependency.PROPERTY_GROUP;
+        return moduleGroups.contains(rawGroupId)
+                ? ReactorDependency.PIN
+                : ReactorDependency.EXTERNAL;
+    }
+
+    private static boolean hasIntraReactorVersion(PomModel model,
+                                                  Map<String, Set<String>> reactorModules) {
+        return model.model().getDependencies().stream()
+                .anyMatch(dep -> dep.getVersion() != null
+                        && classifyDependency(dep.getGroupId(), dep.getArtifactId(), reactorModules)
+                                != ReactorDependency.EXTERNAL);
+    }
+
+    /**
+     * Recursively map every module of a reactor tree, artifactId to
+     * groupId, by walking the {@code <subprojects>} (or {@code
+     * <modules>}) declarations. A module's groupId is its own, else its
+     * {@code <parent>}'s, else (a 4.1.0 subproject with no {@code
+     * <parent>} element) the aggregating POM's.
      *
      * @param baseDir          directory of the POM being scanned
      * @param model            parsed POM model
-     * @param reactorArtifacts accumulator for discovered artifactIds
+     * @param inheritedGroupId the aggregating POM's groupId, or null at the root
+     * @param reactorModules   accumulator: artifactId to groupIds
      * @throws IOException if a submodule POM cannot be read
      */
-    private void collectReactorArtifacts(Path baseDir,
-                                         PomModel model,
-                                         Set<String> reactorArtifacts)
+    private void collectReactorModules(Path baseDir,
+                                       PomModel model,
+                                       String inheritedGroupId,
+                                       Map<String, Set<String>> reactorModules)
             throws IOException {
-        reactorArtifacts.add(model.artifactId());
+        String groupId = model.groupId();
+        if (groupId == null) groupId = inheritedGroupId;
+        Set<String> groups = reactorModules.computeIfAbsent(
+                model.artifactId(), artifactId -> new LinkedHashSet<>());
+        if (groupId != null) groups.add(groupId);
 
         for (String sub : model.subprojects()) {
             Path subDir = baseDir.resolve(sub);
             Path subPom = subDir.resolve("pom.xml");
             if (Files.exists(subPom)) {
                 PomModel subModel = PomModel.parse(subPom);
-                collectReactorArtifacts(subDir, subModel, reactorArtifacts);
+                collectReactorModules(subDir, subModel, groupId, reactorModules);
             }
         }
     }

@@ -1,6 +1,6 @@
 ---
-date_published: 2026-11-27
-date_modified: 2026-11-27
+date_published: 2026-11-29
+date_modified: 2026-11-29
 canonical_url: https://ike.network/ike-platform/summary.html
 ---
 
@@ -27,5 +27,5 @@ canonical_url: https://ike.network/ike-platform/summary.html
 | --- | --- |
 | GroupId | network.ike.platform |
 | ArtifactId | ike-platform |
-| Version | 230 |
+| Version | 231 |
 | Type | pom |

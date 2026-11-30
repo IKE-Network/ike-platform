@@ -559,13 +559,31 @@ final class FeatureStartSupport {
      * the same reactor — the reactor resolves versions automatically,
      * so explicit pins are redundant and cause cascade issues.
      *
-     * &lt;p&gt;Only a {@code &lt;dependencies&gt;} entry in a POM Maven 4 infers
-     * reactor versions for (model version 4.1.0 or later, see
-     * {@link #infersReactorVersions}) is a pin. A 4.0.0 POM gets no
-     * inference, so its versions are the only declaration and stay; a
-     * {@code &lt;dependencyManagement&gt;} version is a declaration too, read
-     * by whatever imports or inherits the POM, and always stays
-     * (IKE-Network/ike-issues#1137).
+     * &lt;p&gt;A version is removed only where Maven 4 infers it, because
+     * anywhere else it is the only declaration and removing it breaks
+     * every build of that repository on its own with {@code
+     * 'dependencies.dependency.version' ... is missing}
+     * (IKE-Network/ike-issues#1137):
+     * &lt;ul&gt;
+     *   &lt;li&gt;Only a {@code &lt;dependencies&gt;} entry in a POM Maven 4 infers
+     *       reactor versions for (model version 4.1.0 or later, see
+     *       {@link #infersReactorVersions}) is a pin. A 4.0.0 POM gets
+     *       no inference, so its versions stay; a {@code
+     *       &lt;dependencyManagement&gt;} version is a declaration too, read
+     *       by whatever imports or inherits the POM, and always
+     *       stays.&lt;/li&gt;
+     *   &lt;li&gt;The dependency's groupId, as written, must be a literal
+     *       equal to the groupId of the reactor module with that
+     *       artifactId (see {@link #classifyDependency}). Maven 4 looks
+     *       the module up by the raw groupId, before interpolation, so
+     *       a groupId written as a property ({@code ${project.groupId}})
+     *       gets no inference: its version stays, unless something
+     *       else, such as an imported BOM, manages it. A literal groupId
+     *       of another group names another artifact, not the module.
+     *       A dependency that writes no groupId keeps its version
+     *       too.&lt;/li&gt;
+     * &lt;/ul&gt;
+     * Draft and publish alike say which versions are kept and why.
      *
      * &lt;p&gt;In draft mode, reports what would be removed. In publish mode,
      * removes the pins and commits the changes.
@@ -578,94 +596,104 @@ final class FeatureStartSupport {
     void removeIntraReactorPins(File root, List&lt;String&gt; components,
                                 boolean publish)
             throws MojoException {
-<span class="fc bfc" id="L581" title="All 2 branches covered.">        for (String name : components) {</span>
-<span class="fc" id="L582">            File subDir = new File(root, name);</span>
-<span class="fc" id="L583">            File rootPom = new File(subDir, &quot;pom.xml&quot;);</span>
-<span class="pc bpc" id="L584" title="1 of 2 branches missed.">            if (!rootPom.exists()) continue;</span>
+<span class="fc bfc" id="L599" title="All 2 branches covered.">        for (String name : components) {</span>
+<span class="fc" id="L600">            File subDir = new File(root, name);</span>
+<span class="fc" id="L601">            File rootPom = new File(subDir, &quot;pom.xml&quot;);</span>
+<span class="pc bpc" id="L602" title="1 of 2 branches missed.">            if (!rootPom.exists()) continue;</span>
 
             try {
-                // Build the set of all reactor artifactIds by walking
-                // the subproject tree from the subproject root POM.
-<span class="fc" id="L589">                PomModel rootModel = PomModel.parse(rootPom.toPath());</span>
-<span class="fc" id="L590">                String reactorGroupId = rootModel.groupId();</span>
-<span class="fc" id="L591">                Set&lt;String&gt; reactorArtifacts = new LinkedHashSet&lt;&gt;();</span>
-<span class="fc" id="L592">                collectReactorArtifacts(subDir.toPath(), rootModel,</span>
-                        reactorArtifacts);
+                // Map every reactor module's artifactId to its groupId by
+                // walking the subproject tree from the subproject root POM.
+<span class="fc" id="L607">                PomModel rootModel = PomModel.parse(rootPom.toPath());</span>
+<span class="fc" id="L608">                Map&lt;String, Set&lt;String&gt;&gt; reactorModules = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc" id="L609">                collectReactorModules(subDir.toPath(), rootModel, null,</span>
+                        reactorModules);
 
-<span class="fc bfc" id="L595" title="All 2 branches covered.">                if (reactorArtifacts.size() &lt;= 1) continue;  // no submodules</span>
+<span class="fc bfc" id="L612" title="All 2 branches covered.">                if (reactorModules.size() &lt;= 1) continue;  // no submodules</span>
 
                 // Scan all POMs for pinned intra-reactor dependencies
-<span class="fc" id="L598">                List&lt;File&gt; allPoms = ReleaseSupport.findPomFiles(subDir);</span>
-<span class="fc" id="L599">                boolean anyChanged = false;</span>
+<span class="fc" id="L615">                List&lt;File&gt; allPoms = ReleaseSupport.findPomFiles(subDir);</span>
+<span class="fc" id="L616">                boolean anyChanged = false;</span>
 
-<span class="fc bfc" id="L601" title="All 2 branches covered.">                for (File pom : allPoms) {</span>
-<span class="fc" id="L602">                    PomModel model = PomModel.parse(pom.toPath());</span>
-<span class="fc" id="L603">                    String content = model.content();</span>
-<span class="fc" id="L604">                    String updated = content;</span>
+<span class="fc bfc" id="L618" title="All 2 branches covered.">                for (File pom : allPoms) {</span>
+<span class="fc" id="L619">                    PomModel model = PomModel.parse(pom.toPath());</span>
+<span class="fc" id="L620">                    String content = model.content();</span>
+<span class="fc" id="L621">                    String updated = content;</span>
 
-<span class="fc bfc" id="L606" title="All 2 branches covered.">                    if (!infersReactorVersions(model)) {</span>
-<span class="fc bfc" id="L607" title="All 2 branches covered.">                        if (hasIntraReactorVersion(model, reactorArtifacts)) {</span>
-<span class="fc" id="L608">                            log.info(&quot;    &quot; + name + &quot;/&quot; + subDir.toPath().relativize(pom.toPath())</span>
+<span class="fc" id="L623">                    String relPath = subDir.toPath()</span>
+<span class="fc" id="L624">                            .relativize(pom.toPath()).toString();</span>
+
+<span class="fc bfc" id="L626" title="All 2 branches covered.">                    if (!infersReactorVersions(model)) {</span>
+<span class="fc bfc" id="L627" title="All 2 branches covered.">                        if (hasIntraReactorVersion(model, reactorModules)) {</span>
+<span class="fc" id="L628">                            log.info(&quot;    &quot; + name + &quot;/&quot; + relPath</span>
                                     + &quot;: model version below 4.1.0 — Maven 4 does not infer its&quot;
                                     + &quot; reactor versions, so they are kept&quot;);
                         }
                         continue;
                     }
 
-<span class="fc bfc" id="L615" title="All 2 branches covered.">                    for (org.apache.maven.api.model.Dependency dep : model.model().getDependencies()) {</span>
-<span class="fc" id="L616">                        String version = dep.getVersion();</span>
-<span class="pc bpc" id="L617" title="1 of 2 branches missed.">                        if (version == null) continue;</span>
+<span class="fc bfc" id="L635" title="All 2 branches covered.">                    for (org.apache.maven.api.model.Dependency dep : model.model().getDependencies()) {</span>
+<span class="fc" id="L636">                        String version = dep.getVersion();</span>
+<span class="pc bpc" id="L637" title="1 of 2 branches missed.">                        if (version == null) continue;</span>
 
-                        // Check if this dependency is a reactor sibling
-                        // — any explicit &lt;version&gt; is redundant, whether
-                        // literal (&quot;1.0.0-SNAPSHOT&quot;) or property-based
-                        // (&quot;${project.version}&quot;)
-<span class="fc" id="L623">                        String depGroupId = dep.getGroupId();</span>
-<span class="pc bpc" id="L624" title="1 of 2 branches missed.">                        if (depGroupId == null) depGroupId = reactorGroupId;</span>
-<span class="pc bpc" id="L625" title="1 of 2 branches missed.">                        if (!reactorArtifacts.contains(dep.getArtifactId())) continue;</span>
+                        // A pin may be literal (&quot;1.0.0-SNAPSHOT&quot;) or a
+                        // property (&quot;${project.version}&quot;); what decides is
+                        // whether Maven 4 infers the version in its place.
+<span class="fc" id="L642">                        String depGroupId = dep.getGroupId();</span>
+<span class="fc" id="L643">                        ReactorDependency kind = classifyDependency(</span>
+<span class="fc" id="L644">                                depGroupId, dep.getArtifactId(), reactorModules);</span>
+<span class="fc bfc" id="L645" title="All 2 branches covered.">                        if (kind == ReactorDependency.EXTERNAL) continue;</span>
+<span class="fc bfc" id="L646" title="All 2 branches covered.">                        if (kind != ReactorDependency.PIN) {</span>
+                            // The version is the only declaration: say so, draft and publish alike.
+<span class="fc" id="L648">                            log.info(&quot;    &quot; + name + &quot;/&quot; + relPath + &quot;: &quot;</span>
+<span class="fc" id="L649">                                    + dep.getArtifactId() + &quot; &quot; + version + &quot; is kept — &quot;</span>
+<span class="fc bfc" id="L650" title="All 2 branches covered.">                                    + (kind == ReactorDependency.PROPERTY_GROUP</span>
+<span class="fc" id="L651">                                            ? &quot;its groupId &quot; + depGroupId + &quot; is not literal, and&quot;</span>
+                                                    + &quot; Maven 4 infers a reactor version only from&quot;
+                                                    + &quot; a literal groupId&quot;
+<span class="fc" id="L654">                                            : &quot;the dependency writes no groupId, and only one&quot;</span>
+                                                    + &quot; with a literal groupId is removed&quot;));
+<span class="fc" id="L656">                            continue;</span>
+                        }
 
-                        // Found an intra-reactor pin
-<span class="fc" id="L628">                        String relPath = subDir.toPath()</span>
-<span class="fc" id="L629">                                .relativize(pom.toPath()).toString();</span>
-
-<span class="pc bpc" id="L631" title="1 of 2 branches missed.">                        if (publish) {</span>
-<span class="fc" id="L632">                            updated = PomModel.removeDependencyVersion(</span>
-<span class="fc" id="L633">                                    updated, depGroupId, dep.getArtifactId());</span>
-<span class="fc" id="L634">                            log.info(&quot;    removed intra-reactor pin &quot;</span>
-<span class="fc" id="L635">                                    + dep.getArtifactId() + &quot; &quot; + version</span>
+<span class="fc bfc" id="L659" title="All 2 branches covered.">                        if (publish) {</span>
+<span class="fc" id="L660">                            updated = PomModel.removeDependencyVersion(</span>
+<span class="fc" id="L661">                                    updated, depGroupId, dep.getArtifactId());</span>
+<span class="fc" id="L662">                            log.info(&quot;    removed intra-reactor pin &quot;</span>
+<span class="fc" id="L663">                                    + dep.getArtifactId() + &quot; &quot; + version</span>
                                     + &quot; from &quot; + relPath);
                         } else {
-<span class="nc" id="L638">                            log.info(&quot;  [draft] &quot; + name + &quot;/&quot; + relPath</span>
-<span class="nc" id="L639">                                    + &quot;: intra-reactor pin &quot; + dep.getArtifactId()</span>
+<span class="fc" id="L666">                            log.info(&quot;  [draft] &quot; + name + &quot;/&quot; + relPath</span>
+<span class="fc" id="L667">                                    + &quot;: intra-reactor pin &quot; + dep.getArtifactId()</span>
                                     + &quot; &quot; + version
                                     + &quot; would be removed (reactor resolves version)&quot;);
                         }
-<span class="fc" id="L643">                    }</span>
+<span class="fc" id="L671">                    }</span>
 
-<span class="pc bpc" id="L645" title="1 of 4 branches missed.">                    if (publish &amp;&amp; !updated.equals(content)) {</span>
-<span class="fc" id="L646">                        Files.writeString(pom.toPath(), updated,</span>
+<span class="fc bfc" id="L673" title="All 4 branches covered.">                    if (publish &amp;&amp; !updated.equals(content)) {</span>
+<span class="fc" id="L674">                        Files.writeString(pom.toPath(), updated,</span>
                                 StandardCharsets.UTF_8);
-<span class="fc" id="L648">                        anyChanged = true;</span>
+<span class="fc" id="L676">                        anyChanged = true;</span>
                     }
-<span class="fc" id="L650">                }</span>
+<span class="fc" id="L678">                }</span>
 
-<span class="fc bfc" id="L652" title="All 2 branches covered.">                if (anyChanged) {</span>
-<span class="fc" id="L653">                    ReleaseSupport.exec(subDir, log, &quot;git&quot;, &quot;add&quot;, &quot;-A&quot;);</span>
-<span class="fc" id="L654">                    commitIfStaged(subDir,</span>
+<span class="fc bfc" id="L680" title="All 2 branches covered.">                if (anyChanged) {</span>
+<span class="fc" id="L681">                    ReleaseSupport.exec(subDir, log, &quot;git&quot;, &quot;add&quot;, &quot;-A&quot;);</span>
+<span class="fc" id="L682">                    commitIfStaged(subDir,</span>
                             &quot;build: remove intra-reactor version pins&quot;);
                 }
-<span class="nc" id="L657">            } catch (IOException e) {</span>
-<span class="nc" id="L658">                log.warn(&quot;    Could not scan &quot; + name</span>
-<span class="nc" id="L659">                        + &quot; for intra-reactor pins: &quot; + e.getMessage());</span>
-<span class="fc" id="L660">            }</span>
-<span class="fc" id="L661">        }</span>
-<span class="fc" id="L662">    }</span>
+<span class="nc" id="L685">            } catch (IOException e) {</span>
+<span class="nc" id="L686">                log.warn(&quot;    Could not scan &quot; + name</span>
+<span class="nc" id="L687">                        + &quot; for intra-reactor pins: &quot; + e.getMessage());</span>
+<span class="fc" id="L688">            }</span>
+<span class="fc" id="L689">        }</span>
+<span class="fc" id="L690">    }</span>
 
     /** The model version from which Maven 4 infers intra-reactor dependency versions. */
-<span class="fc" id="L665">    static final int[] REACTOR_INFERENCE_MODEL_VERSION = {4, 1, 0};</span>
+<span class="fc" id="L693">    static final int[] REACTOR_INFERENCE_MODEL_VERSION = {4, 1, 0};</span>
 
-<span class="fc" id="L667">    private static final Pattern POM_NAMESPACE_VERSION =</span>
-<span class="fc" id="L668">            Pattern.compile(&quot;xmlns=\&quot;http://maven\\.apache\\.org/POM/([0-9.]+)\&quot;&quot;);</span>
+<span class="fc" id="L695">    private static final Pattern POM_NAMESPACE_VERSION =</span>
+<span class="fc" id="L696">            Pattern.compile(&quot;xmlns=\&quot;http://maven\\.apache\\.org/POM/([0-9.]+)\&quot;&quot;);</span>
 
     /**
      * Whether Maven 4 infers intra-reactor dependency versions for a POM.
@@ -680,58 +708,114 @@ final class FeatureStartSupport {
      * @return true if the POM's model version is 4.1.0 or later
      */
     static boolean infersReactorVersions(PomModel model) {
-<span class="fc" id="L683">        String declared = model.model().getModelVersion();</span>
-<span class="pc bpc" id="L684" title="2 of 4 branches missed.">        if (declared == null || declared.isBlank()) {</span>
-<span class="nc" id="L685">            Matcher namespace = POM_NAMESPACE_VERSION.matcher(model.content());</span>
-<span class="nc bnc" id="L686" title="All 2 branches missed.">            declared = namespace.find() ? namespace.group(1) : null;</span>
+<span class="fc" id="L711">        String declared = model.model().getModelVersion();</span>
+<span class="pc bpc" id="L712" title="2 of 4 branches missed.">        if (declared == null || declared.isBlank()) {</span>
+<span class="nc" id="L713">            Matcher namespace = POM_NAMESPACE_VERSION.matcher(model.content());</span>
+<span class="nc bnc" id="L714" title="All 2 branches missed.">            declared = namespace.find() ? namespace.group(1) : null;</span>
         }
-<span class="pc bpc" id="L688" title="1 of 4 branches missed.">        return declared != null &amp;&amp; atLeast(declared.strip(), REACTOR_INFERENCE_MODEL_VERSION);</span>
+<span class="pc bpc" id="L716" title="1 of 4 branches missed.">        return declared != null &amp;&amp; atLeast(declared.strip(), REACTOR_INFERENCE_MODEL_VERSION);</span>
     }
 
     private static boolean atLeast(String version, int[] minimum) {
-<span class="fc" id="L692">        String[] parts = version.split(&quot;\\.&quot;);</span>
-<span class="fc bfc" id="L693" title="All 2 branches covered.">        for (int i = 0; i &lt; minimum.length; i++) {</span>
+<span class="fc" id="L720">        String[] parts = version.split(&quot;\\.&quot;);</span>
+<span class="fc bfc" id="L721" title="All 2 branches covered.">        for (int i = 0; i &lt; minimum.length; i++) {</span>
             int part;
             try {
-<span class="pc bpc" id="L696" title="1 of 2 branches missed.">                part = i &lt; parts.length ? Integer.parseInt(parts[i]) : 0;</span>
-<span class="nc" id="L697">            } catch (NumberFormatException e) {</span>
-<span class="nc" id="L698">                return false;</span>
-<span class="fc" id="L699">            }</span>
-<span class="fc bfc" id="L700" title="All 2 branches covered.">            if (part != minimum[i]) {</span>
-<span class="pc bpc" id="L701" title="1 of 2 branches missed.">                return part &gt; minimum[i];</span>
+<span class="pc bpc" id="L724" title="1 of 2 branches missed.">                part = i &lt; parts.length ? Integer.parseInt(parts[i]) : 0;</span>
+<span class="nc" id="L725">            } catch (NumberFormatException e) {</span>
+<span class="nc" id="L726">                return false;</span>
+<span class="fc" id="L727">            }</span>
+<span class="fc bfc" id="L728" title="All 2 branches covered.">            if (part != minimum[i]) {</span>
+<span class="pc bpc" id="L729" title="1 of 2 branches missed.">                return part &gt; minimum[i];</span>
             }
         }
-<span class="fc" id="L704">        return true;</span>
-    }
-
-    private static boolean hasIntraReactorVersion(PomModel model, Set&lt;String&gt; reactorArtifacts) {
-<span class="fc" id="L708">        return model.model().getDependencies().stream()</span>
-<span class="pc bpc" id="L709" title="2 of 4 branches missed.">                .anyMatch(dep -&gt; dep.getVersion() != null &amp;&amp; reactorArtifacts.contains(dep.getArtifactId()));</span>
+<span class="fc" id="L732">        return true;</span>
     }
 
     /**
-     * Recursively collect all artifactIds in a reactor tree by walking
-     * the {@code &lt;subprojects&gt;} (or {@code &lt;modules&gt;}) declarations.
+     * What a versioned {@code &lt;dependencies&gt;} entry is to the reactor it
+     * sits in, as far as removing its version goes.
+     */
+<span class="fc" id="L739">    enum ReactorDependency {</span>
+        /** Not a module of this reactor: its version is none of our business. */
+<span class="fc" id="L741">        EXTERNAL,</span>
+        /** A reactor module named by its literal groupId: Maven 4 infers the version. */
+<span class="fc" id="L743">        PIN,</span>
+        /** A reactor artifactId whose groupId is written as a property: the version stays. */
+<span class="fc" id="L745">        PROPERTY_GROUP,</span>
+        /** A reactor artifactId with no groupId written: the version stays. */
+<span class="fc" id="L747">        NO_GROUP</span>
+    }
+
+    /**
+     * Classify a dependency by its groupId and artifactId as written in the
+     * POM, before any interpolation. Maven 4 infers an intra-reactor
+     * dependency's version by looking the module up under that raw groupId,
+     * so only a literal groupId equal to the module's own makes the version
+     * redundant. A groupId written as a property, such as {@code
+     * ${project.groupId}} or {@code ${project.parent.groupId}}, finds no
+     * module, and with its version removed the build stops with {@code
+     * 'dependencies.dependency.version' ... is missing} — the version is the
+     * only declaration unless a {@code &lt;dependencyManagement&gt;} (such as an
+     * imported BOM) supplies one (IKE-Network/ike-issues#1137). A literal
+     * groupId of another group names another artifact.
+     *
+     * @param rawGroupId     the dependency's groupId as written, or null
+     * @param artifactId     the dependency's artifactId
+     * @param reactorModules each reactor module's artifactId mapped to its groupIds
+     * @return how the dependency relates to the reactor
+     */
+    static ReactorDependency classifyDependency(String rawGroupId, String artifactId,
+                                                Map&lt;String, Set&lt;String&gt;&gt; reactorModules) {
+<span class="fc" id="L770">        Set&lt;String&gt; moduleGroups = reactorModules.get(artifactId);</span>
+<span class="fc bfc" id="L771" title="All 2 branches covered.">        if (moduleGroups == null) return ReactorDependency.EXTERNAL;</span>
+<span class="pc bpc" id="L772" title="1 of 4 branches missed.">        if (rawGroupId == null || rawGroupId.isBlank()) return ReactorDependency.NO_GROUP;</span>
+<span class="fc bfc" id="L773" title="All 2 branches covered.">        if (rawGroupId.contains(&quot;${&quot;)) return ReactorDependency.PROPERTY_GROUP;</span>
+<span class="fc bfc" id="L774" title="All 2 branches covered.">        return moduleGroups.contains(rawGroupId)</span>
+<span class="fc" id="L775">                ? ReactorDependency.PIN</span>
+<span class="fc" id="L776">                : ReactorDependency.EXTERNAL;</span>
+    }
+
+    private static boolean hasIntraReactorVersion(PomModel model,
+                                                  Map&lt;String, Set&lt;String&gt;&gt; reactorModules) {
+<span class="fc" id="L781">        return model.model().getDependencies().stream()</span>
+<span class="pc bpc" id="L782" title="1 of 2 branches missed.">                .anyMatch(dep -&gt; dep.getVersion() != null</span>
+<span class="pc bpc" id="L783" title="1 of 2 branches missed.">                        &amp;&amp; classifyDependency(dep.getGroupId(), dep.getArtifactId(), reactorModules)</span>
+                                != ReactorDependency.EXTERNAL);
+    }
+
+    /**
+     * Recursively map every module of a reactor tree, artifactId to
+     * groupId, by walking the {@code &lt;subprojects&gt;} (or {@code
+     * &lt;modules&gt;}) declarations. A module's groupId is its own, else its
+     * {@code &lt;parent&gt;}'s, else (a 4.1.0 subproject with no {@code
+     * &lt;parent&gt;} element) the aggregating POM's.
      *
      * @param baseDir          directory of the POM being scanned
      * @param model            parsed POM model
-     * @param reactorArtifacts accumulator for discovered artifactIds
+     * @param inheritedGroupId the aggregating POM's groupId, or null at the root
+     * @param reactorModules   accumulator: artifactId to groupIds
      * @throws IOException if a submodule POM cannot be read
      */
-    private void collectReactorArtifacts(Path baseDir,
-                                         PomModel model,
-                                         Set&lt;String&gt; reactorArtifacts)
+    private void collectReactorModules(Path baseDir,
+                                       PomModel model,
+                                       String inheritedGroupId,
+                                       Map&lt;String, Set&lt;String&gt;&gt; reactorModules)
             throws IOException {
-<span class="fc" id="L725">        reactorArtifacts.add(model.artifactId());</span>
+<span class="fc" id="L805">        String groupId = model.groupId();</span>
+<span class="pc bpc" id="L806" title="1 of 2 branches missed.">        if (groupId == null) groupId = inheritedGroupId;</span>
+<span class="fc" id="L807">        Set&lt;String&gt; groups = reactorModules.computeIfAbsent(</span>
+<span class="fc" id="L808">                model.artifactId(), artifactId -&gt; new LinkedHashSet&lt;&gt;());</span>
+<span class="pc bpc" id="L809" title="1 of 2 branches missed.">        if (groupId != null) groups.add(groupId);</span>
 
-<span class="fc bfc" id="L727" title="All 2 branches covered.">        for (String sub : model.subprojects()) {</span>
-<span class="fc" id="L728">            Path subDir = baseDir.resolve(sub);</span>
-<span class="fc" id="L729">            Path subPom = subDir.resolve(&quot;pom.xml&quot;);</span>
-<span class="pc bpc" id="L730" title="1 of 2 branches missed.">            if (Files.exists(subPom)) {</span>
-<span class="fc" id="L731">                PomModel subModel = PomModel.parse(subPom);</span>
-<span class="fc" id="L732">                collectReactorArtifacts(subDir, subModel, reactorArtifacts);</span>
+<span class="fc bfc" id="L811" title="All 2 branches covered.">        for (String sub : model.subprojects()) {</span>
+<span class="fc" id="L812">            Path subDir = baseDir.resolve(sub);</span>
+<span class="fc" id="L813">            Path subPom = subDir.resolve(&quot;pom.xml&quot;);</span>
+<span class="pc bpc" id="L814" title="1 of 2 branches missed.">            if (Files.exists(subPom)) {</span>
+<span class="fc" id="L815">                PomModel subModel = PomModel.parse(subPom);</span>
+<span class="fc" id="L816">                collectReactorModules(subDir, subModel, groupId, reactorModules);</span>
             }
-<span class="fc" id="L734">        }</span>
-<span class="fc" id="L735">    }</span>
+<span class="fc" id="L818">        }</span>
+<span class="fc" id="L819">    }</span>
 }
 </pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.15.202606040825</span></div></body></html>

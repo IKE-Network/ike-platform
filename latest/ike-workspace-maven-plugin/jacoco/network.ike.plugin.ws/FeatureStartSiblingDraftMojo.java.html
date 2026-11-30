@@ -149,38 +149,50 @@ public class FeatureStartSiblingDraftMojo extends AbstractWorkspaceMojo {
 <span class="fc" id="L149">        preflight.add(baseBranchPreflight(primaryRoot, base));</span>
 
 <span class="fc" id="L151">        List&lt;String&gt; unmaterialized = new ArrayList&lt;&gt;();</span>
-<span class="fc bfc" id="L152" title="All 2 branches covered.">        for (String name : sorted) {</span>
-<span class="fc" id="L153">            Subproject sub = graph.manifest().subprojects().get(name);</span>
-<span class="fc" id="L154">            File comp = new File(primaryRoot, name);</span>
-<span class="pc bpc" id="L155" title="1 of 2 branches missed.">            String versionLabel = skipVersion</span>
-<span class="nc" id="L156">                    ? &quot;—&quot;</span>
-<span class="fc" id="L157">                    : currentVersionLabel(comp, branchName);</span>
+<span class="fc" id="L152">        List&lt;String&gt; cloned = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L153" title="All 2 branches covered.">        for (String name : sorted) {</span>
+<span class="fc" id="L154">            Subproject sub = graph.manifest().subprojects().get(name);</span>
+<span class="fc" id="L155">            File comp = new File(primaryRoot, name);</span>
+<span class="pc bpc" id="L156" title="1 of 2 branches missed.">            String versionLabel = skipVersion</span>
+<span class="nc" id="L157">                    ? &quot;—&quot;</span>
+<span class="fc" id="L158">                    : currentVersionLabel(comp, branchName);</span>
             // Each member clones from the primary's local path — origin in
             // the sibling is the parent member (ike-issues#992). A member
             // the primary never materialized either skips (deliberately
             // unclonable: no repo URL) or fails the preflight below.
-<span class="pc bpc" id="L162" title="1 of 2 branches missed.">            if (!new File(comp, &quot;.git&quot;).exists()) {</span>
-<span class="nc" id="L163">                String remote = sub.repo();</span>
-<span class="nc bnc" id="L164" title="All 4 branches missed.">                if (remote == null || remote.isEmpty()) {</span>
-<span class="nc" id="L165">                    planRows.add(new String[]{name,</span>
+<span class="pc bpc" id="L163" title="1 of 2 branches missed.">            if (!new File(comp, &quot;.git&quot;).exists()) {</span>
+<span class="nc" id="L164">                String remote = sub.repo();</span>
+<span class="nc bnc" id="L165" title="All 4 branches missed.">                if (remote == null || remote.isEmpty()) {</span>
+<span class="nc" id="L166">                    planRows.add(new String[]{name,</span>
                             &quot;skip (no repo URL, no local clone)&quot;, &quot;—&quot;});
-<span class="nc" id="L167">                    continue;</span>
+<span class="nc" id="L168">                    continue;</span>
                 }
-<span class="nc" id="L169">                unmaterialized.add(name);</span>
+<span class="nc" id="L170">                unmaterialized.add(name);</span>
+<span class="nc" id="L171">            } else {</span>
+<span class="fc" id="L172">                cloned.add(name);</span>
             }
-<span class="fc" id="L171">            planRows.add(new String[]{name, &quot;clone + branch&quot;, versionLabel});</span>
-<span class="fc" id="L172">        }</span>
-<span class="fc" id="L173">        preflight.add(new Preflight(</span>
-                &quot;Every member is materialized in the primary&quot;,
-<span class="fc" id="L175">                unmaterialized.isEmpty(),</span>
-<span class="pc bpc" id="L176" title="1 of 2 branches missed.">                unmaterialized.isEmpty()</span>
-<span class="fc" id="L177">                        ? &quot;all clone sources present&quot;</span>
-                        : &quot;missing local clone(s): &quot;
-<span class="pc" id="L179">                                + String.join(&quot;, &quot;, unmaterialized)</span>
-<span class="nc" id="L180">                                + &quot; — run `mvn ws:scaffold-init` in the primary&quot;));</span>
+<span class="fc" id="L174">            planRows.add(new String[]{name, &quot;clone + branch&quot;, versionLabel});</span>
+<span class="fc" id="L175">        }</span>
 
-<span class="fc" id="L182">        return new WorkspaceReportSpec(WsGoal.FEATURE_START_SIBLING_DRAFT,</span>
-<span class="fc" id="L183">                buildReport(siblingName, siblingRoot, branchName, base,</span>
+        // The publish removes intra-reactor version pins in every cloned
+        // member and commits that; preview it from the primary, which is on
+        // the base the clones are cut from — draft reports only, including
+        // the versions it keeps and why (IKE-Network/ike-issues#1137).
+<span class="pc bpc" id="L181" title="2 of 4 branches missed.">        if (!skipVersion &amp;&amp; !cloned.isEmpty()) {</span>
+<span class="fc" id="L182">            new FeatureStartSupport(getLog()).removeIntraReactorPins(</span>
+                    primaryRoot, cloned, false);
+        }
+<span class="fc" id="L185">        preflight.add(new Preflight(</span>
+                &quot;Every member is materialized in the primary&quot;,
+<span class="fc" id="L187">                unmaterialized.isEmpty(),</span>
+<span class="pc bpc" id="L188" title="1 of 2 branches missed.">                unmaterialized.isEmpty()</span>
+<span class="fc" id="L189">                        ? &quot;all clone sources present&quot;</span>
+                        : &quot;missing local clone(s): &quot;
+<span class="pc" id="L191">                                + String.join(&quot;, &quot;, unmaterialized)</span>
+<span class="nc" id="L192">                                + &quot; — run `mvn ws:scaffold-init` in the primary&quot;));</span>
+
+<span class="fc" id="L194">        return new WorkspaceReportSpec(WsGoal.FEATURE_START_SIBLING_DRAFT,</span>
+<span class="fc" id="L195">                buildReport(siblingName, siblingRoot, branchName, base,</span>
                         planRows, preflight));
     }
 
@@ -191,49 +203,49 @@ public class FeatureStartSiblingDraftMojo extends AbstractWorkspaceMojo {
     private WorkspaceReportSpec previewBareMode(FeatureName featureName,
                                                 String branchName)
             throws MojoException {
-<span class="nc" id="L194">        WorkingSet workingSet = resolveWorkingSet();</span>
-<span class="nc" id="L195">        File repo = workingSet.members().getFirst().directory().toFile();</span>
-<span class="nc" id="L196">        String base = SiblingBaseResolution.resolveAndGuard(</span>
-<span class="nc" id="L197">                from, gitBranch(repo), &quot;main&quot;);</span>
-<span class="nc" id="L198">        File parent = repo.getParentFile();</span>
-<span class="nc" id="L199">        String siblingName = featureName.siblingDirectoryName(workingSet.baseName());</span>
-<span class="nc bnc" id="L200" title="All 2 branches missed.">        File siblingRoot = (parent != null)</span>
-<span class="nc" id="L201">                ? new File(parent, siblingName)</span>
-<span class="nc" id="L202">                : new File(siblingName);</span>
+<span class="nc" id="L206">        WorkingSet workingSet = resolveWorkingSet();</span>
+<span class="nc" id="L207">        File repo = workingSet.members().getFirst().directory().toFile();</span>
+<span class="nc" id="L208">        String base = SiblingBaseResolution.resolveAndGuard(</span>
+<span class="nc" id="L209">                from, gitBranch(repo), &quot;main&quot;);</span>
+<span class="nc" id="L210">        File parent = repo.getParentFile();</span>
+<span class="nc" id="L211">        String siblingName = featureName.siblingDirectoryName(workingSet.baseName());</span>
+<span class="nc bnc" id="L212" title="All 2 branches missed.">        File siblingRoot = (parent != null)</span>
+<span class="nc" id="L213">                ? new File(parent, siblingName)</span>
+<span class="nc" id="L214">                : new File(siblingName);</span>
 
-<span class="nc" id="L204">        getLog().info(&quot;&quot;);</span>
-<span class="nc" id="L205">        getLog().info(header(&quot;Feature Start (sibling) — DRAFT&quot;));</span>
-<span class="nc" id="L206">        getLog().info(&quot;══════════════════════════════════════════════════════════════&quot;);</span>
-<span class="nc" id="L207">        getLog().info(&quot;  Feature: &quot; + feature);</span>
-<span class="nc" id="L208">        getLog().info(&quot;  Branch:  &quot; + branchName);</span>
-<span class="nc" id="L209">        getLog().info(&quot;  Base:    &quot; + base);</span>
-<span class="nc" id="L210">        getLog().info(&quot;  Sibling: &quot; + siblingRoot.getAbsolutePath());</span>
-<span class="nc" id="L211">        getLog().info(&quot;  Mode:    single repo (no workspace.yaml)&quot;);</span>
-<span class="nc" id="L212">        getLog().info(&quot;&quot;);</span>
+<span class="nc" id="L216">        getLog().info(&quot;&quot;);</span>
+<span class="nc" id="L217">        getLog().info(header(&quot;Feature Start (sibling) — DRAFT&quot;));</span>
+<span class="nc" id="L218">        getLog().info(&quot;══════════════════════════════════════════════════════════════&quot;);</span>
+<span class="nc" id="L219">        getLog().info(&quot;  Feature: &quot; + feature);</span>
+<span class="nc" id="L220">        getLog().info(&quot;  Branch:  &quot; + branchName);</span>
+<span class="nc" id="L221">        getLog().info(&quot;  Base:    &quot; + base);</span>
+<span class="nc" id="L222">        getLog().info(&quot;  Sibling: &quot; + siblingRoot.getAbsolutePath());</span>
+<span class="nc" id="L223">        getLog().info(&quot;  Mode:    single repo (no workspace.yaml)&quot;);</span>
+<span class="nc" id="L224">        getLog().info(&quot;&quot;);</span>
 
-<span class="nc" id="L214">        List&lt;String[]&gt; planRows = new ArrayList&lt;&gt;();</span>
-<span class="nc" id="L215">        planRows.add(new String[]{workingSet.baseName() + &quot; (aggregator)&quot;,</span>
+<span class="nc" id="L226">        List&lt;String[]&gt; planRows = new ArrayList&lt;&gt;();</span>
+<span class="nc" id="L227">        planRows.add(new String[]{workingSet.baseName() + &quot; (aggregator)&quot;,</span>
                 &quot;clone + branch&quot;,
-<span class="nc bnc" id="L217" title="All 2 branches missed.">                skipVersion ? &quot;—&quot; : currentVersionLabel(repo, branchName)});</span>
+<span class="nc bnc" id="L229" title="All 2 branches missed.">                skipVersion ? &quot;—&quot; : currentVersionLabel(repo, branchName)});</span>
 
-<span class="nc" id="L219">        List&lt;Preflight&gt; preflight = new ArrayList&lt;&gt;();</span>
-<span class="nc" id="L220">        preflight.add(new Preflight(</span>
+<span class="nc" id="L231">        List&lt;Preflight&gt; preflight = new ArrayList&lt;&gt;();</span>
+<span class="nc" id="L232">        preflight.add(new Preflight(</span>
                 &quot;Sibling dir does not already exist&quot;,
-<span class="nc bnc" id="L222" title="All 2 branches missed.">                !siblingRoot.exists(),</span>
-<span class="nc bnc" id="L223" title="All 2 branches missed.">                siblingRoot.exists()</span>
-<span class="nc" id="L224">                        ? &quot;`&quot; + siblingRoot.getAbsolutePath() + &quot;` exists — &quot;</span>
-<span class="nc" id="L225">                                + &quot;remove it: `rm -rf &quot; + siblingRoot.getAbsolutePath() + &quot;`&quot;</span>
-<span class="nc" id="L226">                        : &quot;`&quot; + siblingRoot.getAbsolutePath() + &quot;`&quot;));</span>
-<span class="nc" id="L227">        boolean repoMaterialized = new File(repo, &quot;.git&quot;).exists();</span>
-<span class="nc" id="L228">        preflight.add(new Preflight(</span>
+<span class="nc bnc" id="L234" title="All 2 branches missed.">                !siblingRoot.exists(),</span>
+<span class="nc bnc" id="L235" title="All 2 branches missed.">                siblingRoot.exists()</span>
+<span class="nc" id="L236">                        ? &quot;`&quot; + siblingRoot.getAbsolutePath() + &quot;` exists — &quot;</span>
+<span class="nc" id="L237">                                + &quot;remove it: `rm -rf &quot; + siblingRoot.getAbsolutePath() + &quot;`&quot;</span>
+<span class="nc" id="L238">                        : &quot;`&quot; + siblingRoot.getAbsolutePath() + &quot;`&quot;));</span>
+<span class="nc" id="L239">        boolean repoMaterialized = new File(repo, &quot;.git&quot;).exists();</span>
+<span class="nc" id="L240">        preflight.add(new Preflight(</span>
                 &quot;Repo is a git repository (the sibling chains to it)&quot;,
                 repoMaterialized,
-<span class="nc bnc" id="L231" title="All 2 branches missed.">                repoMaterialized ? &quot;`&quot; + repo.getAbsolutePath() + &quot;`&quot;</span>
-<span class="nc" id="L232">                        : &quot;not a git repository — nothing to fork&quot;));</span>
-<span class="nc" id="L233">        preflight.add(baseBranchPreflight(repo, base));</span>
+<span class="nc bnc" id="L243" title="All 2 branches missed.">                repoMaterialized ? &quot;`&quot; + repo.getAbsolutePath() + &quot;`&quot;</span>
+<span class="nc" id="L244">                        : &quot;not a git repository — nothing to fork&quot;));</span>
+<span class="nc" id="L245">        preflight.add(baseBranchPreflight(repo, base));</span>
 
-<span class="nc" id="L235">        return new WorkspaceReportSpec(WsGoal.FEATURE_START_SIBLING_DRAFT,</span>
-<span class="nc" id="L236">                buildReport(siblingName, siblingRoot, branchName, base,</span>
+<span class="nc" id="L247">        return new WorkspaceReportSpec(WsGoal.FEATURE_START_SIBLING_DRAFT,</span>
+<span class="nc" id="L248">                buildReport(siblingName, siblingRoot, branchName, base,</span>
                         planRows, preflight));
     }
 
@@ -245,17 +257,17 @@ public class FeatureStartSiblingDraftMojo extends AbstractWorkspaceMojo {
     private Preflight baseBranchPreflight(File dir, String base) {
         boolean exists;
         try {
-<span class="fc" id="L248">            String out = ReleaseSupport.execCapture(dir, &quot;git&quot;, &quot;rev-parse&quot;,</span>
+<span class="fc" id="L260">            String out = ReleaseSupport.execCapture(dir, &quot;git&quot;, &quot;rev-parse&quot;,</span>
                     &quot;--verify&quot;, &quot;--quiet&quot;, &quot;refs/heads/&quot; + base);
-<span class="pc bpc" id="L250" title="2 of 4 branches missed.">            exists = out != null &amp;&amp; !out.isBlank();</span>
-<span class="nc" id="L251">        } catch (Exception e) {</span>
-<span class="nc" id="L252">            exists = false;</span>
-<span class="fc" id="L253">        }</span>
-<span class="pc bpc" id="L254" title="1 of 2 branches missed.">        String detail = exists</span>
-<span class="fc" id="L255">                ? &quot;local branch `&quot; + base + &quot;` resolves in the clone source&quot;</span>
-<span class="pc" id="L256">                : &quot;no local branch `&quot; + base + &quot;` there — check it out once,&quot;</span>
+<span class="pc bpc" id="L262" title="2 of 4 branches missed.">            exists = out != null &amp;&amp; !out.isBlank();</span>
+<span class="nc" id="L263">        } catch (Exception e) {</span>
+<span class="nc" id="L264">            exists = false;</span>
+<span class="fc" id="L265">        }</span>
+<span class="pc bpc" id="L266" title="1 of 2 branches missed.">        String detail = exists</span>
+<span class="fc" id="L267">                ? &quot;local branch `&quot; + base + &quot;` resolves in the clone source&quot;</span>
+<span class="pc" id="L268">                : &quot;no local branch `&quot; + base + &quot;` there — check it out once,&quot;</span>
                         + &quot; or pass `-Dfrom=&lt;existing-branch&gt;`&quot;;
-<span class="fc" id="L258">        return new Preflight(</span>
+<span class="fc" id="L270">        return new Preflight(</span>
                 &quot;Base branch `&quot; + base + &quot;` exists in the clone source&quot;,
                 exists, detail);
     }
@@ -265,24 +277,24 @@ public class FeatureStartSiblingDraftMojo extends AbstractWorkspaceMojo {
      * qualified to on {@code branchName}, for the plan table.
      */
     private String currentVersionLabel(File dir, String branchName) {
-<span class="fc" id="L268">        File pom = new File(dir, &quot;pom.xml&quot;);</span>
-<span class="pc bpc" id="L269" title="1 of 2 branches missed.">        if (!pom.exists()) {</span>
-<span class="nc" id="L270">            return &quot;—&quot;;</span>
+<span class="fc" id="L280">        File pom = new File(dir, &quot;pom.xml&quot;);</span>
+<span class="pc bpc" id="L281" title="1 of 2 branches missed.">        if (!pom.exists()) {</span>
+<span class="nc" id="L282">            return &quot;—&quot;;</span>
         }
         try {
-<span class="fc" id="L273">            String version = ReleaseSupport.readPomVersion(pom);</span>
-<span class="pc bpc" id="L274" title="2 of 4 branches missed.">            if (version == null || version.isEmpty()) {</span>
-<span class="nc" id="L275">                return &quot;—&quot;;</span>
+<span class="fc" id="L285">            String version = ReleaseSupport.readPomVersion(pom);</span>
+<span class="pc bpc" id="L286" title="2 of 4 branches missed.">            if (version == null || version.isEmpty()) {</span>
+<span class="nc" id="L287">                return &quot;—&quot;;</span>
             }
-<span class="fc" id="L277">            String qualified = network.ike.workspace.VersionSupport</span>
-<span class="fc" id="L278">                    .branchQualifiedVersion(version, branchName);</span>
-<span class="pc bpc" id="L279" title="1 of 2 branches missed.">            return qualified.equals(version)</span>
-<span class="nc" id="L280">                    ? version</span>
-<span class="fc" id="L281">                    : version + &quot; → &quot; + qualified;</span>
-<span class="nc" id="L282">        } catch (MojoException e) {</span>
-<span class="nc" id="L283">            getLog().debug(&quot;Could not read POM version for &quot; + dir + &quot;: &quot;</span>
-<span class="nc" id="L284">                    + e.getMessage());</span>
-<span class="nc" id="L285">            return &quot;—&quot;;</span>
+<span class="fc" id="L289">            String qualified = network.ike.workspace.VersionSupport</span>
+<span class="fc" id="L290">                    .branchQualifiedVersion(version, branchName);</span>
+<span class="pc bpc" id="L291" title="1 of 2 branches missed.">            return qualified.equals(version)</span>
+<span class="nc" id="L292">                    ? version</span>
+<span class="fc" id="L293">                    : version + &quot; → &quot; + qualified;</span>
+<span class="nc" id="L294">        } catch (MojoException e) {</span>
+<span class="nc" id="L295">            getLog().debug(&quot;Could not read POM version for &quot; + dir + &quot;: &quot;</span>
+<span class="nc" id="L296">                    + e.getMessage());</span>
+<span class="nc" id="L297">            return &quot;—&quot;;</span>
         }
     }
 
@@ -294,34 +306,34 @@ public class FeatureStartSiblingDraftMojo extends AbstractWorkspaceMojo {
                                String branchName, String base,
                                List&lt;String[]&gt; planRows,
                                List&lt;Preflight&gt; preflight) {
-<span class="fc" id="L297">        GoalReportBuilder report = new GoalReportBuilder();</span>
-<span class="fc" id="L298">        report.paragraph(&quot;**Preview — no clone is made.**&quot;)</span>
-<span class="fc" id="L299">                .paragraph(&quot;**Sibling:** `&quot; + siblingName + &quot;`&quot;)</span>
-<span class="fc" id="L300">                .paragraph(&quot;**Branch:** `&quot; + branchName + &quot;`&quot;)</span>
-<span class="fc" id="L301">                .paragraph(&quot;**Base:** `&quot; + base + &quot;`&quot;)</span>
-<span class="fc" id="L302">                .paragraph(&quot;**Location:** `&quot; + siblingRoot.getAbsolutePath() + &quot;`&quot;);</span>
+<span class="fc" id="L309">        GoalReportBuilder report = new GoalReportBuilder();</span>
+<span class="fc" id="L310">        report.paragraph(&quot;**Preview — no clone is made.**&quot;)</span>
+<span class="fc" id="L311">                .paragraph(&quot;**Sibling:** `&quot; + siblingName + &quot;`&quot;)</span>
+<span class="fc" id="L312">                .paragraph(&quot;**Branch:** `&quot; + branchName + &quot;`&quot;)</span>
+<span class="fc" id="L313">                .paragraph(&quot;**Base:** `&quot; + base + &quot;`&quot;)</span>
+<span class="fc" id="L314">                .paragraph(&quot;**Location:** `&quot; + siblingRoot.getAbsolutePath() + &quot;`&quot;);</span>
 
-<span class="fc" id="L304">        report.section(&quot;Plan&quot;)</span>
-<span class="fc" id="L305">                .table(List.of(&quot;Member&quot;, &quot;Action&quot;, &quot;Version&quot;), planRows);</span>
+<span class="fc" id="L316">        report.section(&quot;Plan&quot;)</span>
+<span class="fc" id="L317">                .table(List.of(&quot;Member&quot;, &quot;Action&quot;, &quot;Version&quot;), planRows);</span>
 
-<span class="fc" id="L307">        boolean allOk = true;</span>
-<span class="fc" id="L308">        List&lt;String[]&gt; checkRows = new ArrayList&lt;&gt;();</span>
-<span class="fc bfc" id="L309" title="All 2 branches covered.">        for (Preflight p : preflight) {</span>
-<span class="pc bpc" id="L310" title="2 of 4 branches missed.">            allOk = allOk &amp;&amp; p.ok();</span>
-<span class="fc" id="L311">            checkRows.add(new String[]{</span>
-<span class="pc bpc" id="L312" title="1 of 2 branches missed.">                    p.ok() ? &quot;✓&quot; : &quot;✗&quot;, p.check(), p.detail()});</span>
-<span class="fc" id="L313">        }</span>
-<span class="fc" id="L314">        report.section(&quot;Preflight&quot;)</span>
-<span class="fc" id="L315">                .table(List.of(&quot;&quot;, &quot;Check&quot;, &quot;Detail&quot;), checkRows);</span>
-<span class="pc bpc" id="L316" title="1 of 2 branches missed.">        report.paragraph(allOk</span>
+<span class="fc" id="L319">        boolean allOk = true;</span>
+<span class="fc" id="L320">        List&lt;String[]&gt; checkRows = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L321" title="All 2 branches covered.">        for (Preflight p : preflight) {</span>
+<span class="pc bpc" id="L322" title="2 of 4 branches missed.">            allOk = allOk &amp;&amp; p.ok();</span>
+<span class="fc" id="L323">            checkRows.add(new String[]{</span>
+<span class="pc bpc" id="L324" title="1 of 2 branches missed.">                    p.ok() ? &quot;✓&quot; : &quot;✗&quot;, p.check(), p.detail()});</span>
+<span class="fc" id="L325">        }</span>
+<span class="fc" id="L326">        report.section(&quot;Preflight&quot;)</span>
+<span class="fc" id="L327">                .table(List.of(&quot;&quot;, &quot;Check&quot;, &quot;Detail&quot;), checkRows);</span>
+<span class="pc bpc" id="L328" title="1 of 2 branches missed.">        report.paragraph(allOk</span>
                 ? &quot;All preflight checks pass — `ws:feature-start-sibling-publish&quot;
-<span class="fc" id="L318">                        + &quot; -Dfeature=&quot; + feature + &quot;` should proceed.&quot;</span>
+<span class="fc" id="L330">                        + &quot; -Dfeature=&quot; + feature + &quot;` should proceed.&quot;</span>
                 : &quot;**Resolve the ✗ checks above, then run** &quot;
                         + &quot;`ws:feature-start-sibling-publish -Dfeature=&quot;
-<span class="nc" id="L321">                        + feature + &quot;`.&quot;);</span>
+<span class="nc" id="L333">                        + feature + &quot;`.&quot;);</span>
 
-<span class="fc" id="L323">        report.section(&quot;Clone cost&quot;)</span>
-<span class="fc" id="L324">                .paragraph(&quot;Each component is cloned from the primary's local &quot;</span>
+<span class="fc" id="L335">        report.section(&quot;Clone cost&quot;)</span>
+<span class="fc" id="L336">                .paragraph(&quot;Each component is cloned from the primary's local &quot;</span>
                         + &quot;member path, which becomes the sibling's `origin` — &quot;
                         + &quot;the sibling chains sibling → parent → GitHub &quot;
                         + &quot;(ike-issues#992). The clone is offline (no &quot;
@@ -331,13 +343,13 @@ public class FeatureStartSiblingDraftMojo extends AbstractWorkspaceMojo {
                         + &quot;until histories diverge. Deleting the sibling &quot;
                         + &quot;(`rm -rf`) never affects the primary.&quot;);
 
-<span class="fc" id="L334">        report.section(&quot;Next&quot;)</span>
-<span class="fc" id="L335">                .paragraph(&quot;```bash\nmvn ws:feature-start-sibling-publish&quot;</span>
+<span class="fc" id="L346">        report.section(&quot;Next&quot;)</span>
+<span class="fc" id="L347">                .paragraph(&quot;```bash\nmvn ws:feature-start-sibling-publish&quot;</span>
                         + &quot; -Dfeature=&quot; + feature
-<span class="pc bpc" id="L337" title="1 of 4 branches missed.">                        + (from != null &amp;&amp; !from.isBlank()</span>
-<span class="fc" id="L338">                                ? &quot; -Dfrom=&quot; + from : &quot;&quot;)</span>
+<span class="pc bpc" id="L349" title="1 of 4 branches missed.">                        + (from != null &amp;&amp; !from.isBlank()</span>
+<span class="fc" id="L350">                                ? &quot; -Dfrom=&quot; + from : &quot;&quot;)</span>
                         + &quot;\n```&quot;);
-<span class="fc" id="L340">        return report.build();</span>
+<span class="fc" id="L352">        return report.build();</span>
     }
 }
 </pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.15.202606040825</span></div></body></html>

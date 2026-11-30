@@ -8,6 +8,8 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -23,6 +25,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * <p>Uses a remote-backed workspace: bare upstreams for the root and
  * every subproject (via {@link TestWorkspaceHelper#buildSiblingScenario()}),
  * so pushes, push verification, and remote branch deletion are all real.
+ * The snapshot-site removal is recorded, never run: it would otherwise
+ * reach the IKE site host over ssh (#982).
  */
 class FeatureFinishPushPhaseTest {
 
@@ -112,8 +116,23 @@ class FeatureFinishPushPhaseTest {
     void pushPhase_pushesEveryMemberAndRoot_thenDeletesBranches() throws Exception {
         FeatureFinishSquashDraftMojo mojo = newPublishMojo();
         mojo.push = true;
+        RecordingSiteHost siteHost = new RecordingSiteHost();
+        mojo.setSiteHost(siteHost);
 
         mojo.execute();
+
+        // #982: each member's snapshot site is removed with a batch-mode,
+        // connect-timeout ssh — recorded here, never run, so the test
+        // never reaches the site host.
+        List<List<String>> expected = Arrays.stream(SUBS)
+                .map(name -> List.of("ssh",
+                        "-o", "BatchMode=yes",
+                        "-o", "ConnectTimeout=10",
+                        "proxy", "rm", "-rf",
+                        "/srv/ike-site/" + name + "/snapshot/feature/" + FEATURE))
+                .toList();
+        assertThat(siteHost.commands())
+                .containsExactlyInAnyOrderElementsOf(expected);
 
         // Every subproject's squash is on origin/main (verified push).
         for (String name : SUBS) {

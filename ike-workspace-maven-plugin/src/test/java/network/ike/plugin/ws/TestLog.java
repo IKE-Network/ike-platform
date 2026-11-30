@@ -7,7 +7,8 @@ import java.util.function.Supplier;
 /**
  * Simple Log for tests, replacing Maven 3's SystemStreamLog.
  * Also provides {@link #injectInto(Object)} for setting the
- * {@code @Inject Log} field on Maven 4 Mojos constructed in tests.
+ * {@code @Inject Log} field on Maven 4 Mojos constructed in tests,
+ * and for keeping workspace goals off the IKE site host.
  */
 public class TestLog implements Log {
 
@@ -41,10 +42,18 @@ public class TestLog implements Log {
      * Inject the given Log into an existing Mojo's private {@code log}
      * field — for a test that reads what the goal logs.
      *
+     * <p>A workspace goal also gets a {@link RecordingSiteHost} unless the
+     * test already set its own runner, so no test reaches the IKE site host
+     * (IKE-Network/ike-issues#982).
+     *
      * @param mojo the Mojo to inject into
      * @param log  the Log the Mojo is to write to
      */
     public static void injectInto(Object mojo, Log log) {
+        if (mojo instanceof AbstractWorkspaceMojo workspaceMojo
+                && workspaceMojo.getSiteHost() == SiteHost.SUBPROCESS) {
+            workspaceMojo.setSiteHost(new RecordingSiteHost());
+        }
         try {
             // Walk up the class hierarchy to find the log field
             Class<?> cls = mojo.getClass();

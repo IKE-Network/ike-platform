@@ -59,6 +59,15 @@ abstract class AbstractWorkspaceMojo implements Mojo {
     private IkePrompter prompter;
 
     /**
+     * Runs this goal's commands on the IKE site host (removing a finished
+     * feature's snapshot sites). Not a parameter: goals run them as
+     * subprocesses; the plugin's tests set a runner that records each
+     * command and runs nothing, so the test suite never reaches the site
+     * host (IKE-Network/ike-issues#982).
+     */
+    private SiteHost.Runner siteHost = SiteHost.SUBPROCESS;
+
+    /**
      * Path to workspace.yaml. If not set, searches upward from the
      * current directory. Package-private for test access.
      */
@@ -153,6 +162,25 @@ abstract class AbstractWorkspaceMojo implements Mojo {
      */
     void setPrompter(IkePrompter prompter) {
         this.prompter = prompter;
+    }
+
+    /**
+     * Replace the runner for site host commands — for tests, which must
+     * never reach the site host (IKE-Network/ike-issues#982).
+     *
+     * @param siteHost the runner to use
+     */
+    void setSiteHost(SiteHost.Runner siteHost) {
+        this.siteHost = siteHost;
+    }
+
+    /**
+     * The runner for this goal's site host commands.
+     *
+     * @return {@link SiteHost#SUBPROCESS}, or the runner a test set
+     */
+    protected SiteHost.Runner getSiteHost() {
+        return siteHost;
     }
 
     /**

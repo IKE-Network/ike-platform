@@ -331,7 +331,8 @@ public class FeatureFinishMergeDraftMojo extends AbstractWorkspaceMojo {
         // but already-done members present) so a prior crash's pending
         // root merge completes (#858).
         if (publish && (merged > 0 || !alreadyDone.isEmpty())) {
-            FeatureFinishSupport.cleanFeatureSites(root, eligible, branchName, getLog());
+            FeatureFinishSupport.cleanFeatureSites(root, eligible, branchName,
+                    getSiteHost(), getLog());
             FeatureFinishSupport.mergeWorkspaceRepo(
                     manifestPath, branchName, targetBranch, getLog());
         }

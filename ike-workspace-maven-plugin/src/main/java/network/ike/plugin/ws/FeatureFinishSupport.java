@@ -483,20 +483,44 @@ class FeatureFinishSupport {
     }
 
     /**
-     * Clean up feature branch snapshot sites.
+     * Remove the feature branch's snapshot site of each component from the
+     * site host. Best-effort: the finish goes on when a removal fails.
+     *
+     * <p>Removing a site that was never published succeeds ({@code rm -rf}),
+     * so a failure means the host was not reached or refused the command —
+     * a problem the next removals would share. The first failure therefore
+     * stops the cleanup with one warning that names every site left in
+     * place and the command to remove them by hand, instead of waiting on
+     * the host once per component (IKE-Network/ike-issues#982).
+     *
+     * @param root       workspace root
+     * @param components components whose sites to remove
+     * @param branchName the feature branch, e.g. {@code feature/x}
+     * @param siteHost   runs the removal commands
+     * @param log        Maven logger
      */
     static void cleanFeatureSites(File root, List<String> components,
-                                    String branchName, Log log) {
+                                  String branchName, SiteHost.Runner siteHost,
+                                  Log log) {
         String featurePath = ReleaseSupport.branchToSitePath(branchName);
+        List<String> sites = new ArrayList<>();
         for (String name : components) {
-            String siteDisk = ReleaseSupport.siteDiskPath(
-                    name, "snapshot", featurePath);
+            sites.add(ReleaseSupport.siteDiskPath(name, "snapshot", featurePath));
+        }
+        for (int i = 0; i < components.size(); i++) {
             try {
-                ReleaseSupport.cleanRemoteSiteDir(
-                        new File(root, name), log, siteDisk);
+                siteHost.run(new File(root, components.get(i)),
+                        SiteHost.removeDirectory(sites.get(i)), log);
             } catch (MojoException e) {
-                log.debug("No snapshot site to clean for " + name
-                        + ": " + e.getMessage());
+                List<String> left = sites.subList(i, sites.size());
+                log.warn("Snapshot sites not removed from "
+                        + ReleaseSupport.SITE_SSH_HOST + ": "
+                        + String.join(", ", left));
+                log.warn("  " + e.getMessage());
+                log.warn("  Remove them by hand: ssh "
+                        + ReleaseSupport.SITE_SSH_HOST + " rm -rf "
+                        + String.join(" ", left));
+                return;
             }
         }
     }

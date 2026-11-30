@@ -432,7 +432,8 @@ public class FeatureFinishSquashDraftMojo extends AbstractWorkspaceMojo {
         // but already-done members present): a prior crash may have left
         // the root un-merged, and the re-run must complete it (#858).
         if (publish && (merged > 0 || !alreadyDone.isEmpty())) {
-            FeatureFinishSupport.cleanFeatureSites(root, eligible, branchName, getLog());
+            FeatureFinishSupport.cleanFeatureSites(root, eligible, branchName,
+                    getSiteHost(), getLog());
             FeatureFinishSupport.mergeWorkspaceRepo(
                     manifestPath, branchName, targetBranch, getLog());
         }

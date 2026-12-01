@@ -483,23 +483,47 @@ class FeatureFinishSupport {
 <span class="nc" id="L483">    }</span>
 
     /**
-     * Clean up feature branch snapshot sites.
+     * Remove the feature branch's snapshot site of each component from the
+     * site host. Best-effort: the finish goes on when a removal fails.
+     *
+     * &lt;p&gt;Removing a site that was never published succeeds ({@code rm -rf}),
+     * so a failure means the host was not reached or refused the command —
+     * a problem the next removals would share. The first failure therefore
+     * stops the cleanup with one warning that names every site left in
+     * place and the command to remove them by hand, instead of waiting on
+     * the host once per component (IKE-Network/ike-issues#982).
+     *
+     * @param root       workspace root
+     * @param components components whose sites to remove
+     * @param branchName the feature branch, e.g. {@code feature/x}
+     * @param siteHost   runs the removal commands
+     * @param log        Maven logger
      */
     static void cleanFeatureSites(File root, List&lt;String&gt; components,
-                                    String branchName, Log log) {
-<span class="fc" id="L490">        String featurePath = ReleaseSupport.branchToSitePath(branchName);</span>
-<span class="fc bfc" id="L491" title="All 2 branches covered.">        for (String name : components) {</span>
-<span class="fc" id="L492">            String siteDisk = ReleaseSupport.siteDiskPath(</span>
-                    name, &quot;snapshot&quot;, featurePath);
+                                  String branchName, SiteHost.Runner siteHost,
+                                  Log log) {
+<span class="fc" id="L505">        String featurePath = ReleaseSupport.branchToSitePath(branchName);</span>
+<span class="fc" id="L506">        List&lt;String&gt; sites = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L507" title="All 2 branches covered.">        for (String name : components) {</span>
+<span class="fc" id="L508">            sites.add(ReleaseSupport.siteDiskPath(name, &quot;snapshot&quot;, featurePath));</span>
+<span class="fc" id="L509">        }</span>
+<span class="fc bfc" id="L510" title="All 2 branches covered.">        for (int i = 0; i &lt; components.size(); i++) {</span>
             try {
-<span class="fc" id="L495">                ReleaseSupport.cleanRemoteSiteDir(</span>
-                        new File(root, name), log, siteDisk);
-<span class="nc" id="L497">            } catch (MojoException e) {</span>
-<span class="nc" id="L498">                log.debug(&quot;No snapshot site to clean for &quot; + name</span>
-<span class="nc" id="L499">                        + &quot;: &quot; + e.getMessage());</span>
-<span class="fc" id="L500">            }</span>
-<span class="fc" id="L501">        }</span>
-<span class="fc" id="L502">    }</span>
+<span class="fc" id="L512">                siteHost.run(new File(root, components.get(i)),</span>
+<span class="fc" id="L513">                        SiteHost.removeDirectory(sites.get(i)), log);</span>
+<span class="fc" id="L514">            } catch (MojoException e) {</span>
+<span class="fc" id="L515">                List&lt;String&gt; left = sites.subList(i, sites.size());</span>
+<span class="fc" id="L516">                log.warn(&quot;Snapshot sites not removed from &quot;</span>
+                        + ReleaseSupport.SITE_SSH_HOST + &quot;: &quot;
+<span class="fc" id="L518">                        + String.join(&quot;, &quot;, left));</span>
+<span class="fc" id="L519">                log.warn(&quot;  &quot; + e.getMessage());</span>
+<span class="fc" id="L520">                log.warn(&quot;  Remove them by hand: ssh &quot;</span>
+                        + ReleaseSupport.SITE_SSH_HOST + &quot; rm -rf &quot;
+<span class="fc" id="L522">                        + String.join(&quot; &quot;, left));</span>
+<span class="fc" id="L523">                return;</span>
+<span class="fc" id="L524">            }</span>
+        }
+<span class="fc" id="L526">    }</span>
 
     /**
      * Restore workspace.yaml branch AND version fields after a feature lands,
@@ -513,36 +537,36 @@ class FeatureFinishSupport {
                                       String targetBranch, String feature,
                                       Log log) {
         try {
-<span class="fc" id="L516">            Map&lt;String, String&gt; updates = new LinkedHashMap&lt;&gt;();</span>
-<span class="fc bfc" id="L517" title="All 2 branches covered.">            for (String name : components) {</span>
-<span class="fc" id="L518">                updates.put(name, targetBranch);</span>
-<span class="fc" id="L519">            }</span>
-<span class="fc" id="L520">            ManifestWriter.updateBranches(manifestPath, updates);</span>
-<span class="fc" id="L521">            log.info(&quot;  Updated workspace.yaml branches → &quot; + targetBranch);</span>
+<span class="fc" id="L540">            Map&lt;String, String&gt; updates = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L541" title="All 2 branches covered.">            for (String name : components) {</span>
+<span class="fc" id="L542">                updates.put(name, targetBranch);</span>
+<span class="fc" id="L543">            }</span>
+<span class="fc" id="L544">            ManifestWriter.updateBranches(manifestPath, updates);</span>
+<span class="fc" id="L545">            log.info(&quot;  Updated workspace.yaml branches → &quot; + targetBranch);</span>
 
             // De-qualify the version: fields too (#768/#763): the inverse of
             // the qualification ws:feature-start applied. Without this the
             // manifest is left inconsistent with the subprojects and the
             // workspace root, whose poms are already de-qualified.
-<span class="fc" id="L527">            String qualifier = qualifierFromBranch(&quot;feature/&quot; + feature);</span>
-<span class="fc" id="L528">            ManifestWriter.stripVersionQualifiers(manifestPath, qualifier);</span>
-<span class="fc" id="L529">            log.info(&quot;  Restored workspace.yaml versions (stripped '&quot;</span>
+<span class="fc" id="L551">            String qualifier = qualifierFromBranch(&quot;feature/&quot; + feature);</span>
+<span class="fc" id="L552">            ManifestWriter.stripVersionQualifiers(manifestPath, qualifier);</span>
+<span class="fc" id="L553">            log.info(&quot;  Restored workspace.yaml versions (stripped '&quot;</span>
                     + qualifier + &quot;')&quot;);
 
-<span class="fc" id="L532">            File wsRoot = manifestPath.getParent().toFile();</span>
-<span class="fc" id="L533">            File wsGit = new File(wsRoot, &quot;.git&quot;);</span>
-<span class="fc bfc" id="L534" title="All 2 branches covered.">            if (wsGit.exists()) {</span>
-<span class="fc" id="L535">                ReleaseSupport.exec(wsRoot, log, &quot;git&quot;, &quot;add&quot;, Manifests.name(wsRoot));</span>
-<span class="pc bpc" id="L536" title="1 of 2 branches missed.">                if (VcsOperations.hasStagedChanges(wsRoot)) {</span>
-<span class="fc" id="L537">                    ReleaseSupport.exec(wsRoot, log, &quot;git&quot;, &quot;commit&quot;, &quot;-m&quot;,</span>
+<span class="fc" id="L556">            File wsRoot = manifestPath.getParent().toFile();</span>
+<span class="fc" id="L557">            File wsGit = new File(wsRoot, &quot;.git&quot;);</span>
+<span class="fc bfc" id="L558" title="All 2 branches covered.">            if (wsGit.exists()) {</span>
+<span class="fc" id="L559">                ReleaseSupport.exec(wsRoot, log, &quot;git&quot;, &quot;add&quot;, Manifests.name(wsRoot));</span>
+<span class="pc bpc" id="L560" title="1 of 2 branches missed.">                if (VcsOperations.hasStagedChanges(wsRoot)) {</span>
+<span class="fc" id="L561">                    ReleaseSupport.exec(wsRoot, log, &quot;git&quot;, &quot;commit&quot;, &quot;-m&quot;,</span>
                             &quot;workspace: restore branches + versions to &quot;
                                     + targetBranch + &quot; after feature/&quot; + feature);
                 }
             }
-<span class="nc" id="L542">        } catch (IOException | MojoException e) {</span>
-<span class="nc" id="L543">            log.warn(&quot;  Could not update workspace.yaml: &quot; + e.getMessage());</span>
-<span class="fc" id="L544">        }</span>
-<span class="fc" id="L545">    }</span>
+<span class="nc" id="L566">        } catch (IOException | MojoException e) {</span>
+<span class="nc" id="L567">            log.warn(&quot;  Could not update workspace.yaml: &quot; + e.getMessage());</span>
+<span class="fc" id="L568">        }</span>
+<span class="fc" id="L569">    }</span>
 
     /**
      * Merge the workspace aggregator repo from the feature branch to the
@@ -565,33 +589,33 @@ class FeatureFinishSupport {
     static void mergeWorkspaceRepo(Path manifestPath, String branchName,
                                      String targetBranch, Log log)
             throws MojoException {
-<span class="fc" id="L568">        File wsRoot = manifestPath.getParent().toFile();</span>
-<span class="fc bfc" id="L569" title="All 2 branches covered.">        if (!new File(wsRoot, &quot;.git&quot;).exists()) return;</span>
+<span class="fc" id="L592">        File wsRoot = manifestPath.getParent().toFile();</span>
+<span class="fc bfc" id="L593" title="All 2 branches covered.">        if (!new File(wsRoot, &quot;.git&quot;).exists()) return;</span>
 
-<span class="fc" id="L571">        String wsBranch = null;</span>
+<span class="fc" id="L595">        String wsBranch = null;</span>
         try {
-<span class="fc" id="L573">            wsBranch = VcsOperations.currentBranch(wsRoot);</span>
-<span class="nc" id="L574">        } catch (MojoException e) {</span>
-<span class="nc" id="L575">            return;</span>
-<span class="fc" id="L576">        }</span>
+<span class="fc" id="L597">            wsBranch = VcsOperations.currentBranch(wsRoot);</span>
+<span class="nc" id="L598">        } catch (MojoException e) {</span>
+<span class="nc" id="L599">            return;</span>
+<span class="fc" id="L600">        }</span>
 
-<span class="pc bpc" id="L578" title="2 of 4 branches missed.">        if (wsBranch != null &amp;&amp; wsBranch.equals(branchName)) {</span>
+<span class="pc bpc" id="L602" title="2 of 4 branches missed.">        if (wsBranch != null &amp;&amp; wsBranch.equals(branchName)) {</span>
             // merge-prep: de-qualify the aggregator's own pom on the feature
             // branch — mirroring the per-subproject strip — so the no-ff merge
             // carries the base version onto the target instead of stranding the
             // workspace root on X-&lt;feature&gt;-SNAPSHOT (ike-issues#768/#763).
-<span class="fc" id="L583">            stripWorkspaceRootPom(wsRoot, branchName, log);</span>
-<span class="fc" id="L584">            log.info(&quot;  Merging workspace repo: &quot; + branchName + &quot; → &quot; + targetBranch);</span>
-<span class="fc" id="L585">            VcsOperations.checkout(wsRoot, log, targetBranch);</span>
-<span class="fc" id="L586">            VcsOperations.mergeNoFf(wsRoot, log, branchName,</span>
+<span class="fc" id="L607">            stripWorkspaceRootPom(wsRoot, branchName, log);</span>
+<span class="fc" id="L608">            log.info(&quot;  Merging workspace repo: &quot; + branchName + &quot; → &quot; + targetBranch);</span>
+<span class="fc" id="L609">            VcsOperations.checkout(wsRoot, log, targetBranch);</span>
+<span class="fc" id="L610">            VcsOperations.mergeNoFf(wsRoot, log, branchName,</span>
                     &quot;Merge &quot; + branchName + &quot; into &quot; + targetBranch);
         }
 
         // Write state file for ws
-<span class="fc bfc" id="L591" title="All 2 branches covered.">        if (VcsState.isIkeManaged(wsRoot.toPath())) {</span>
-<span class="fc" id="L592">            VcsOperations.writeVcsState(wsRoot, VcsState.Action.FEATURE_FINISH);</span>
+<span class="fc bfc" id="L615" title="All 2 branches covered.">        if (VcsState.isIkeManaged(wsRoot.toPath())) {</span>
+<span class="fc" id="L616">            VcsOperations.writeVcsState(wsRoot, VcsState.Action.FEATURE_FINISH);</span>
         }
-<span class="fc" id="L594">    }</span>
+<span class="fc" id="L618">    }</span>
 
     // ── Verified push phase + gated delete phase (#858/#791/#857) ──
 
@@ -609,7 +633,7 @@ class FeatureFinishSupport {
      * @param pushed whether the push is confirmed on the remote
      * @param detail human-readable outcome detail (SHA, or failure reason)
      */
-<span class="fc" id="L612">    record PushResult(String member, boolean pushed, String detail) {}</span>
+<span class="fc" id="L636">    record PushResult(String member, boolean pushed, String detail) {}</span>
 
     /**
      * Push {@code targetBranch} for every given member directory and
@@ -626,44 +650,44 @@ class FeatureFinishSupport {
      */
     static List&lt;PushResult&gt; pushTargetsVerified(Map&lt;String, File&gt; memberDirs,
                                                 String targetBranch, Log log) {
-<span class="fc" id="L629">        List&lt;PushResult&gt; results = new ArrayList&lt;&gt;();</span>
-<span class="fc bfc" id="L630" title="All 2 branches covered.">        for (Map.Entry&lt;String, File&gt; entry : memberDirs.entrySet()) {</span>
-<span class="fc" id="L631">            String member = entry.getKey();</span>
-<span class="fc" id="L632">            File dir = entry.getValue();</span>
-<span class="pc bpc" id="L633" title="1 of 2 branches missed.">            if (!new File(dir, &quot;.git&quot;).exists()) {</span>
-<span class="nc" id="L634">                results.add(new PushResult(member, true, &quot;no git repo&quot;));</span>
-<span class="nc" id="L635">                continue;</span>
+<span class="fc" id="L653">        List&lt;PushResult&gt; results = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L654" title="All 2 branches covered.">        for (Map.Entry&lt;String, File&gt; entry : memberDirs.entrySet()) {</span>
+<span class="fc" id="L655">            String member = entry.getKey();</span>
+<span class="fc" id="L656">            File dir = entry.getValue();</span>
+<span class="pc bpc" id="L657" title="1 of 2 branches missed.">            if (!new File(dir, &quot;.git&quot;).exists()) {</span>
+<span class="nc" id="L658">                results.add(new PushResult(member, true, &quot;no git repo&quot;));</span>
+<span class="nc" id="L659">                continue;</span>
             }
-<span class="pc bpc" id="L637" title="1 of 2 branches missed.">            if (!network.ike.plugin.ReleaseSupport.hasRemote(dir, &quot;origin&quot;)) {</span>
-<span class="nc" id="L638">                log.info(&quot;    &quot; + member + &quot; — no origin remote; local only&quot;);</span>
-<span class="nc" id="L639">                results.add(new PushResult(member, true, &quot;no remote&quot;));</span>
-<span class="nc" id="L640">                continue;</span>
+<span class="pc bpc" id="L661" title="1 of 2 branches missed.">            if (!network.ike.plugin.ReleaseSupport.hasRemote(dir, &quot;origin&quot;)) {</span>
+<span class="nc" id="L662">                log.info(&quot;    &quot; + member + &quot; — no origin remote; local only&quot;);</span>
+<span class="nc" id="L663">                results.add(new PushResult(member, true, &quot;no remote&quot;));</span>
+<span class="nc" id="L664">                continue;</span>
             }
             try {
-<span class="fc" id="L643">                VcsOperations.push(dir, log, &quot;origin&quot;, targetBranch);</span>
-<span class="fc" id="L644">                String localSha = VcsOperations.branchSha(dir, targetBranch);</span>
-<span class="fc" id="L645">                Optional&lt;String&gt; remote = VcsOperations.remoteSha(</span>
+<span class="fc" id="L667">                VcsOperations.push(dir, log, &quot;origin&quot;, targetBranch);</span>
+<span class="fc" id="L668">                String localSha = VcsOperations.branchSha(dir, targetBranch);</span>
+<span class="fc" id="L669">                Optional&lt;String&gt; remote = VcsOperations.remoteSha(</span>
                         dir, &quot;origin&quot;, targetBranch);
-<span class="pc bpc" id="L647" title="2 of 4 branches missed.">                if (remote.isPresent() &amp;&amp; localSha.equals(remote.get())) {</span>
-<span class="fc" id="L648">                    log.info(&quot;    &quot; + Ansi.green(&quot;✓ &quot;) + member + &quot; — &quot;</span>
+<span class="pc bpc" id="L671" title="2 of 4 branches missed.">                if (remote.isPresent() &amp;&amp; localSha.equals(remote.get())) {</span>
+<span class="fc" id="L672">                    log.info(&quot;    &quot; + Ansi.green(&quot;✓ &quot;) + member + &quot; — &quot;</span>
                             + targetBranch + &quot; pushed (&quot; + localSha + &quot;)&quot;);
-<span class="fc" id="L650">                    results.add(new PushResult(member, true, localSha));</span>
+<span class="fc" id="L674">                    results.add(new PushResult(member, true, localSha));</span>
                 } else {
-<span class="nc" id="L652">                    String seen = remote.map(s -&gt; &quot;origin/&quot; + targetBranch</span>
-<span class="nc" id="L653">                            + &quot; is at &quot; + s).orElse(&quot;origin/&quot; + targetBranch</span>
+<span class="nc" id="L676">                    String seen = remote.map(s -&gt; &quot;origin/&quot; + targetBranch</span>
+<span class="nc" id="L677">                            + &quot; is at &quot; + s).orElse(&quot;origin/&quot; + targetBranch</span>
                             + &quot; is unreadable&quot;);
-<span class="nc" id="L655">                    log.warn(&quot;    &quot; + Ansi.red(&quot;✗ &quot;) + member</span>
+<span class="nc" id="L679">                    log.warn(&quot;    &quot; + Ansi.red(&quot;✗ &quot;) + member</span>
                             + &quot; — push verification failed: &quot; + seen);
-<span class="nc" id="L657">                    results.add(new PushResult(member, false,</span>
+<span class="nc" id="L681">                    results.add(new PushResult(member, false,</span>
                             &quot;verification failed: &quot; + seen));
                 }
-<span class="fc" id="L660">            } catch (MojoException e) {</span>
-<span class="fc" id="L661">                log.warn(&quot;    &quot; + Ansi.red(&quot;✗ &quot;) + member + &quot; — push failed: &quot;</span>
-<span class="fc" id="L662">                        + e.getMessage());</span>
-<span class="fc" id="L663">                results.add(new PushResult(member, false, e.getMessage()));</span>
-<span class="fc" id="L664">            }</span>
-<span class="fc" id="L665">        }</span>
-<span class="fc" id="L666">        return results;</span>
+<span class="fc" id="L684">            } catch (MojoException e) {</span>
+<span class="fc" id="L685">                log.warn(&quot;    &quot; + Ansi.red(&quot;✗ &quot;) + member + &quot; — push failed: &quot;</span>
+<span class="fc" id="L686">                        + e.getMessage());</span>
+<span class="fc" id="L687">                results.add(new PushResult(member, false, e.getMessage()));</span>
+<span class="fc" id="L688">            }</span>
+<span class="fc" id="L689">        }</span>
+<span class="fc" id="L690">        return results;</span>
     }
 
     /**
@@ -676,13 +700,13 @@ class FeatureFinishSupport {
      * @return true if at least one has an {@code origin} remote
      */
     static boolean anyHasOriginRemote(Iterable&lt;File&gt; dirs) {
-<span class="fc bfc" id="L679" title="All 2 branches covered.">        for (File dir : dirs) {</span>
-<span class="fc bfc" id="L680" title="All 2 branches covered.">            if (new File(dir, &quot;.git&quot;).exists()</span>
-<span class="fc bfc" id="L681" title="All 2 branches covered.">                    &amp;&amp; network.ike.plugin.ReleaseSupport.hasRemote(dir, &quot;origin&quot;)) {</span>
-<span class="fc" id="L682">                return true;</span>
+<span class="fc bfc" id="L703" title="All 2 branches covered.">        for (File dir : dirs) {</span>
+<span class="fc bfc" id="L704" title="All 2 branches covered.">            if (new File(dir, &quot;.git&quot;).exists()</span>
+<span class="fc bfc" id="L705" title="All 2 branches covered.">                    &amp;&amp; network.ike.plugin.ReleaseSupport.hasRemote(dir, &quot;origin&quot;)) {</span>
+<span class="fc" id="L706">                return true;</span>
             }
-<span class="fc" id="L684">        }</span>
-<span class="fc" id="L685">        return false;</span>
+<span class="fc" id="L708">        }</span>
+<span class="fc" id="L709">        return false;</span>
     }
 
     /**
@@ -715,49 +739,49 @@ class FeatureFinishSupport {
                               boolean keepBranch, boolean push,
                               boolean anyPushFailure, boolean keepRemoteBranch,
                               Map&lt;String, String&gt; undeletedRemote, Log log) {
-<span class="fc bfc" id="L718" title="All 2 branches covered.">        if (keepBranch) {</span>
-<span class="fc" id="L719">            return &quot;-DkeepBranch=true&quot;;</span>
+<span class="fc bfc" id="L742" title="All 2 branches covered.">        if (keepBranch) {</span>
+<span class="fc" id="L743">            return &quot;-DkeepBranch=true&quot;;</span>
         }
-<span class="fc bfc" id="L721" title="All 2 branches covered.">        if (anyPushFailure) {</span>
-<span class="fc" id="L722">            return &quot;push failures (see below)&quot;;</span>
+<span class="fc bfc" id="L745" title="All 2 branches covered.">        if (anyPushFailure) {</span>
+<span class="fc" id="L746">            return &quot;push failures (see below)&quot;;</span>
         }
-<span class="fc" id="L724">        List&lt;File&gt; dirs = new ArrayList&lt;&gt;();</span>
-<span class="fc bfc" id="L725" title="All 2 branches covered.">        for (String name : members) {</span>
-<span class="fc" id="L726">            dirs.add(new File(root, name));</span>
-<span class="fc" id="L727">        }</span>
-<span class="fc" id="L728">        dirs.add(root);</span>
-<span class="fc bfc" id="L729" title="All 4 branches covered.">        if (!push &amp;&amp; anyHasOriginRemote(dirs)) {</span>
-<span class="fc" id="L730">            return &quot;-Dpush=false — branches are only deleted after a &quot;</span>
+<span class="fc" id="L748">        List&lt;File&gt; dirs = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L749" title="All 2 branches covered.">        for (String name : members) {</span>
+<span class="fc" id="L750">            dirs.add(new File(root, name));</span>
+<span class="fc" id="L751">        }</span>
+<span class="fc" id="L752">        dirs.add(root);</span>
+<span class="fc bfc" id="L753" title="All 4 branches covered.">        if (!push &amp;&amp; anyHasOriginRemote(dirs)) {</span>
+<span class="fc" id="L754">            return &quot;-Dpush=false — branches are only deleted after a &quot;</span>
                     + &quot;confirmed push of &quot; + targetBranch + &quot;; run &quot;
-<span class="fc" id="L732">                    + WsGoal.PUSH.qualified() + &quot;, then &quot;</span>
-<span class="fc" id="L733">                    + WsGoal.CLEANUP_PUBLISH.qualified();</span>
+<span class="fc" id="L756">                    + WsGoal.PUSH.qualified() + &quot;, then &quot;</span>
+<span class="fc" id="L757">                    + WsGoal.CLEANUP_PUBLISH.qualified();</span>
         }
-<span class="fc bfc" id="L735" title="All 2 branches covered.">        for (String name : members) {</span>
-<span class="fc" id="L736">            File dir = new File(root, name);</span>
-<span class="pc bpc" id="L737" title="1 of 2 branches missed.">            if (!new File(dir, &quot;.git&quot;).exists()</span>
-<span class="fc bfc" id="L738" title="All 2 branches covered.">                    || !VcsOperations.localBranchExists(dir, branchName)) {</span>
-<span class="fc" id="L739">                continue;   // already gone (prior run / never created)</span>
+<span class="fc bfc" id="L759" title="All 2 branches covered.">        for (String name : members) {</span>
+<span class="fc" id="L760">            File dir = new File(root, name);</span>
+<span class="pc bpc" id="L761" title="1 of 2 branches missed.">            if (!new File(dir, &quot;.git&quot;).exists()</span>
+<span class="fc bfc" id="L762" title="All 2 branches covered.">                    || !VcsOperations.localBranchExists(dir, branchName)) {</span>
+<span class="fc" id="L763">                continue;   // already gone (prior run / never created)</span>
             }
             try {
-<span class="fc" id="L742">                String remoteFailReason = deleteBranch(</span>
+<span class="fc" id="L766">                String remoteFailReason = deleteBranch(</span>
                         dir, log, branchName, keepRemoteBranch);
-<span class="pc bpc" id="L744" title="1 of 2 branches missed.">                if (remoteFailReason != null) {</span>
-<span class="nc" id="L745">                    undeletedRemote.put(name, remoteFailReason);</span>
+<span class="pc bpc" id="L768" title="1 of 2 branches missed.">                if (remoteFailReason != null) {</span>
+<span class="nc" id="L769">                    undeletedRemote.put(name, remoteFailReason);</span>
                 }
-<span class="nc" id="L747">            } catch (MojoException e) {</span>
-<span class="nc" id="L748">                log.warn(&quot;    could not delete &quot; + name + &quot;/&quot; + branchName</span>
-<span class="nc" id="L749">                        + &quot;: &quot; + e.getMessage());</span>
-<span class="fc" id="L750">            }</span>
-<span class="fc" id="L751">        }</span>
-<span class="fc bfc" id="L752" title="All 2 branches covered.">        if (new File(root, &quot;.git&quot;).exists()</span>
-<span class="pc bpc" id="L753" title="1 of 2 branches missed.">                &amp;&amp; VcsOperations.localBranchExists(root, branchName)) {</span>
+<span class="nc" id="L771">            } catch (MojoException e) {</span>
+<span class="nc" id="L772">                log.warn(&quot;    could not delete &quot; + name + &quot;/&quot; + branchName</span>
+<span class="nc" id="L773">                        + &quot;: &quot; + e.getMessage());</span>
+<span class="fc" id="L774">            }</span>
+<span class="fc" id="L775">        }</span>
+<span class="fc bfc" id="L776" title="All 2 branches covered.">        if (new File(root, &quot;.git&quot;).exists()</span>
+<span class="pc bpc" id="L777" title="1 of 2 branches missed.">                &amp;&amp; VcsOperations.localBranchExists(root, branchName)) {</span>
             try {
-<span class="fc" id="L755">                deleteBranch(root, log, branchName, keepRemoteBranch);</span>
-<span class="nc" id="L756">            } catch (MojoException e) {</span>
-<span class="nc" id="L757">                log.warn(&quot;  Could not delete ws branch: &quot; + e.getMessage());</span>
-<span class="fc" id="L758">            }</span>
+<span class="fc" id="L779">                deleteBranch(root, log, branchName, keepRemoteBranch);</span>
+<span class="nc" id="L780">            } catch (MojoException e) {</span>
+<span class="nc" id="L781">                log.warn(&quot;  Could not delete ws branch: &quot; + e.getMessage());</span>
+<span class="fc" id="L782">            }</span>
         }
-<span class="fc" id="L760">        return null;</span>
+<span class="fc" id="L784">        return null;</span>
     }
 
     // ── Parent-workspace sync (#934) ──────────────────────────────
@@ -780,16 +804,16 @@ class FeatureFinishSupport {
      *         sibling clone or the derived parent does not exist
      */
     static Optional&lt;File&gt; deriveParentWorkspace(File wsRoot) {
-<span class="fc" id="L783">        String name = wsRoot.getName();</span>
-<span class="fc" id="L784">        int idx = name.indexOf(SIBLING_SEPARATOR);</span>
-<span class="fc bfc" id="L785" title="All 2 branches covered.">        if (idx &lt;= 0) {</span>
-<span class="fc" id="L786">            return Optional.empty();</span>
+<span class="fc" id="L807">        String name = wsRoot.getName();</span>
+<span class="fc" id="L808">        int idx = name.indexOf(SIBLING_SEPARATOR);</span>
+<span class="fc bfc" id="L809" title="All 2 branches covered.">        if (idx &lt;= 0) {</span>
+<span class="fc" id="L810">            return Optional.empty();</span>
         }
-<span class="fc" id="L788">        File parent = new File(wsRoot.getParentFile(), name.substring(0, idx));</span>
-<span class="pc bpc" id="L789" title="2 of 4 branches missed.">        if (!parent.isDirectory() || !new File(parent, &quot;.git&quot;).exists()) {</span>
-<span class="nc" id="L790">            return Optional.empty();</span>
+<span class="fc" id="L812">        File parent = new File(wsRoot.getParentFile(), name.substring(0, idx));</span>
+<span class="pc bpc" id="L813" title="2 of 4 branches missed.">        if (!parent.isDirectory() || !new File(parent, &quot;.git&quot;).exists()) {</span>
+<span class="nc" id="L814">            return Optional.empty();</span>
         }
-<span class="fc" id="L792">        return Optional.of(parent);</span>
+<span class="fc" id="L816">        return Optional.of(parent);</span>
     }
 
     /**
@@ -813,86 +837,86 @@ class FeatureFinishSupport {
      */
     static void propagateToParent(File wsRoot, String targetBranch, Log log) {
         try {
-<span class="fc" id="L816">            Optional&lt;File&gt; derived = deriveParentWorkspace(wsRoot);</span>
-<span class="pc bpc" id="L817" title="1 of 2 branches missed.">            if (derived.isEmpty()) {</span>
-<span class="nc" id="L818">                return;   // not a sibling clone — nothing to sync</span>
+<span class="fc" id="L840">            Optional&lt;File&gt; derived = deriveParentWorkspace(wsRoot);</span>
+<span class="pc bpc" id="L841" title="1 of 2 branches missed.">            if (derived.isEmpty()) {</span>
+<span class="nc" id="L842">                return;   // not a sibling clone — nothing to sync</span>
             }
-<span class="fc" id="L820">            File parent = derived.get();</span>
-<span class="fc" id="L821">            log.info(&quot;&quot;);</span>
-<span class="fc" id="L822">            log.info(&quot;  &quot; + Ansi.cyan(&quot;→ &quot;) + &quot;Syncing parent workspace '&quot;</span>
-<span class="fc" id="L823">                    + parent.getName() + &quot;' (&quot; + targetBranch</span>
+<span class="fc" id="L844">            File parent = derived.get();</span>
+<span class="fc" id="L845">            log.info(&quot;&quot;);</span>
+<span class="fc" id="L846">            log.info(&quot;  &quot; + Ansi.cyan(&quot;→ &quot;) + &quot;Syncing parent workspace '&quot;</span>
+<span class="fc" id="L847">                    + parent.getName() + &quot;' (&quot; + targetBranch</span>
                     + &quot;, fast-forward only; -DsyncParent=false to skip)...&quot;);
 
-<span class="fc" id="L826">            Map&lt;String, File&gt; memberDirs = new LinkedHashMap&lt;&gt;();</span>
-<span class="fc" id="L827">            Path parentManifest = Manifests.path(parent);</span>
-<span class="pc bpc" id="L828" title="1 of 2 branches missed.">            if (Files.exists(parentManifest)) {</span>
-<span class="fc bfc" id="L829" title="All 2 branches covered.">                for (String name : network.ike.workspace.ManifestReader</span>
-<span class="fc" id="L830">                        .read(parentManifest).subprojects().keySet()) {</span>
-<span class="fc" id="L831">                    memberDirs.put(name, new File(parent, name));</span>
-<span class="fc" id="L832">                }</span>
+<span class="fc" id="L850">            Map&lt;String, File&gt; memberDirs = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc" id="L851">            Path parentManifest = Manifests.path(parent);</span>
+<span class="pc bpc" id="L852" title="1 of 2 branches missed.">            if (Files.exists(parentManifest)) {</span>
+<span class="fc bfc" id="L853" title="All 2 branches covered.">                for (String name : network.ike.workspace.ManifestReader</span>
+<span class="fc" id="L854">                        .read(parentManifest).subprojects().keySet()) {</span>
+<span class="fc" id="L855">                    memberDirs.put(name, new File(parent, name));</span>
+<span class="fc" id="L856">                }</span>
             }
-<span class="fc" id="L834">            memberDirs.put(RefreshMainSupport.ROOT_LABEL, parent);</span>
+<span class="fc" id="L858">            memberDirs.put(RefreshMainSupport.ROOT_LABEL, parent);</span>
 
-<span class="fc bfc" id="L836" title="All 2 branches covered.">            for (Map.Entry&lt;String, File&gt; entry : memberDirs.entrySet()) {</span>
-<span class="fc" id="L837">                String label = entry.getKey();</span>
-<span class="fc" id="L838">                File dir = entry.getValue();</span>
-<span class="pc bpc" id="L839" title="1 of 2 branches missed.">                if (!new File(dir, &quot;.git&quot;).exists()) {</span>
-<span class="nc" id="L840">                    continue;</span>
+<span class="fc bfc" id="L860" title="All 2 branches covered.">            for (Map.Entry&lt;String, File&gt; entry : memberDirs.entrySet()) {</span>
+<span class="fc" id="L861">                String label = entry.getKey();</span>
+<span class="fc" id="L862">                File dir = entry.getValue();</span>
+<span class="pc bpc" id="L863" title="1 of 2 branches missed.">                if (!new File(dir, &quot;.git&quot;).exists()) {</span>
+<span class="nc" id="L864">                    continue;</span>
                 }
                 try {
-<span class="fc" id="L843">                    RefreshMainSupport.Outcome outcome = RefreshMainSupport</span>
-<span class="fc" id="L844">                            .refresh(dir, label, targetBranch,</span>
+<span class="fc" id="L867">                    RefreshMainSupport.Outcome outcome = RefreshMainSupport</span>
+<span class="fc" id="L868">                            .refresh(dir, label, targetBranch,</span>
                                     RefreshMainSupport.DEFAULT_REMOTE, log, true);
-<span class="pc bpc" id="L846" title="5 of 7 branches missed.">                    switch (outcome) {</span>
-<span class="pc bpc" id="L847" title="1 of 2 branches missed.">                        case RefreshMainSupport.FastForwarded(String c, int n) -&gt; {</span>
-<span class="fc" id="L848">                            RefreshMainSupport.applyFastForward(</span>
+<span class="pc bpc" id="L870" title="5 of 7 branches missed.">                    switch (outcome) {</span>
+<span class="pc bpc" id="L871" title="1 of 2 branches missed.">                        case RefreshMainSupport.FastForwarded(String c, int n) -&gt; {</span>
+<span class="fc" id="L872">                            RefreshMainSupport.applyFastForward(</span>
                                     dir, targetBranch, log);
-<span class="fc" id="L850">                            log.info(&quot;    &quot; + Ansi.green(&quot;✓ &quot;) + c</span>
+<span class="fc" id="L874">                            log.info(&quot;    &quot; + Ansi.green(&quot;✓ &quot;) + c</span>
                                     + &quot; — fast-forwarded (&quot; + n + &quot; commit&quot;
-<span class="fc bfc" id="L852" title="All 2 branches covered.">                                    + (n == 1 ? &quot;&quot; : &quot;s&quot;) + &quot;)&quot;);</span>
-<span class="fc" id="L853">                        }</span>
-<span class="nc" id="L854">                        case RefreshMainSupport.CreatedFromRemote(String c) -&gt; {</span>
-<span class="nc" id="L855">                            RefreshMainSupport.applyFastForward(</span>
+<span class="fc bfc" id="L876" title="All 2 branches covered.">                                    + (n == 1 ? &quot;&quot; : &quot;s&quot;) + &quot;)&quot;);</span>
+<span class="fc" id="L877">                        }</span>
+<span class="nc" id="L878">                        case RefreshMainSupport.CreatedFromRemote(String c) -&gt; {</span>
+<span class="nc" id="L879">                            RefreshMainSupport.applyFastForward(</span>
                                     dir, targetBranch, log);
-<span class="nc" id="L857">                            log.info(&quot;    &quot; + Ansi.green(&quot;✓ &quot;) + c</span>
+<span class="nc" id="L881">                            log.info(&quot;    &quot; + Ansi.green(&quot;✓ &quot;) + c</span>
                                     + &quot; — &quot; + targetBranch
                                     + &quot; created from origin&quot;);
-<span class="nc" id="L860">                        }</span>
-<span class="nc" id="L861">                        case RefreshMainSupport.UpToDate(String c) -&gt;</span>
-<span class="nc" id="L862">                                log.info(&quot;    &quot; + c + &quot; — up to date&quot;);</span>
-<span class="nc bnc" id="L863" title="All 2 branches missed.">                        case RefreshMainSupport.AheadOnly(String c, int n) -&gt;</span>
-<span class="nc" id="L864">                                log.info(&quot;    &quot; + c + &quot; — local &quot;</span>
+<span class="nc" id="L884">                        }</span>
+<span class="nc" id="L885">                        case RefreshMainSupport.UpToDate(String c) -&gt;</span>
+<span class="nc" id="L886">                                log.info(&quot;    &quot; + c + &quot; — up to date&quot;);</span>
+<span class="nc bnc" id="L887" title="All 2 branches missed.">                        case RefreshMainSupport.AheadOnly(String c, int n) -&gt;</span>
+<span class="nc" id="L888">                                log.info(&quot;    &quot; + c + &quot; — local &quot;</span>
                                         + targetBranch + &quot; has &quot; + n
                                         + &quot; unpushed commit&quot;
-<span class="nc bnc" id="L867" title="All 2 branches missed.">                                        + (n == 1 ? &quot;&quot; : &quot;s&quot;) + &quot;; left alone&quot;);</span>
-<span class="pc" id="L868">                        case RefreshMainSupport.AutoResolved(</span>
-<span class="pc bpc" id="L869" title="2 of 4 branches missed.">                                String c, int l, int r) -&gt;</span>
-<span class="fc" id="L870">                                log.warn(&quot;    &quot; + Ansi.yellow(&quot;⚠ &quot;) + c</span>
+<span class="nc bnc" id="L891" title="All 2 branches missed.">                                        + (n == 1 ? &quot;&quot; : &quot;s&quot;) + &quot;; left alone&quot;);</span>
+<span class="pc" id="L892">                        case RefreshMainSupport.AutoResolved(</span>
+<span class="pc bpc" id="L893" title="2 of 4 branches missed.">                                String c, int l, int r) -&gt;</span>
+<span class="fc" id="L894">                                log.warn(&quot;    &quot; + Ansi.yellow(&quot;⚠ &quot;) + c</span>
                                         + &quot; — diverged from origin/&quot;
                                         + targetBranch + &quot;; skipped — run &quot;
-<span class="fc" id="L873">                                        + WsGoal.PULL.qualified()</span>
+<span class="fc" id="L897">                                        + WsGoal.PULL.qualified()</span>
                                         + &quot; in the parent to reconcile&quot;);
-<span class="nc" id="L875">                        case RefreshMainSupport.Conflicts(</span>
-<span class="nc" id="L876">                                String c, List&lt;String&gt; files) -&gt;</span>
-<span class="nc" id="L877">                                log.warn(&quot;    &quot; + Ansi.yellow(&quot;⚠ &quot;) + c</span>
-<span class="nc" id="L878">                                        + &quot; — diverged with &quot; + files.size()</span>
+<span class="nc" id="L899">                        case RefreshMainSupport.Conflicts(</span>
+<span class="nc" id="L900">                                String c, List&lt;String&gt; files) -&gt;</span>
+<span class="nc" id="L901">                                log.warn(&quot;    &quot; + Ansi.yellow(&quot;⚠ &quot;) + c</span>
+<span class="nc" id="L902">                                        + &quot; — diverged with &quot; + files.size()</span>
                                         + &quot; conflicting file&quot;
-<span class="nc bnc" id="L880" title="All 2 branches missed.">                                        + (files.size() == 1 ? &quot;&quot; : &quot;s&quot;)</span>
+<span class="nc bnc" id="L904" title="All 2 branches missed.">                                        + (files.size() == 1 ? &quot;&quot; : &quot;s&quot;)</span>
                                         + &quot;; skipped — resolve in the parent&quot;);
-<span class="nc" id="L882">                        case RefreshMainSupport.Skipped(String c, String r) -&gt;</span>
-<span class="nc" id="L883">                                log.debug(&quot;    &quot; + c + &quot; — skipped (&quot; + r + &quot;)&quot;);</span>
+<span class="nc" id="L906">                        case RefreshMainSupport.Skipped(String c, String r) -&gt;</span>
+<span class="nc" id="L907">                                log.debug(&quot;    &quot; + c + &quot; — skipped (&quot; + r + &quot;)&quot;);</span>
                     }
-<span class="pc" id="L885">                } catch (MojoException e) {</span>
-<span class="nc" id="L886">                    log.warn(&quot;    &quot; + Ansi.yellow(&quot;⚠ &quot;) + label</span>
-<span class="nc" id="L887">                            + &quot; — parent sync skipped: &quot; + e.getMessage());</span>
-<span class="fc" id="L888">                }</span>
-<span class="fc" id="L889">            }</span>
-<span class="nc" id="L890">        } catch (Exception e) {</span>
+<span class="pc" id="L909">                } catch (MojoException e) {</span>
+<span class="nc" id="L910">                    log.warn(&quot;    &quot; + Ansi.yellow(&quot;⚠ &quot;) + label</span>
+<span class="nc" id="L911">                            + &quot; — parent sync skipped: &quot; + e.getMessage());</span>
+<span class="fc" id="L912">                }</span>
+<span class="fc" id="L913">            }</span>
+<span class="nc" id="L914">        } catch (Exception e) {</span>
             // Best-effort by contract (#934): the finish never fails on
             // parent propagation.
-<span class="nc" id="L893">            log.warn(&quot;  Parent workspace sync skipped: &quot; + e.getMessage());</span>
-<span class="fc" id="L894">        }</span>
-<span class="fc" id="L895">    }</span>
+<span class="nc" id="L917">            log.warn(&quot;  Parent workspace sync skipped: &quot; + e.getMessage());</span>
+<span class="fc" id="L918">        }</span>
+<span class="fc" id="L919">    }</span>
 
     /**
      * Build the failure message thrown when the push phase left members
@@ -911,25 +935,25 @@ class FeatureFinishSupport {
      */
     static String pushPhaseFailureMessage(List&lt;PushResult&gt; failures,
                                           String targetBranch) {
-<span class="fc" id="L914">        StringBuilder sb = new StringBuilder();</span>
-<span class="fc" id="L915">        sb.append(&quot;Feature-finish stopped: &quot;).append(failures.size())</span>
-<span class="fc" id="L916">                .append(&quot; member(s) failed to push &quot;).append(targetBranch)</span>
-<span class="fc" id="L917">                .append(&quot; — their merge commits exist on local &quot;)</span>
-<span class="fc" id="L918">                .append(targetBranch).append(&quot; only:\n&quot;);</span>
-<span class="fc bfc" id="L919" title="All 2 branches covered.">        for (PushResult r : failures) {</span>
-<span class="fc" id="L920">            sb.append(&quot;  &quot;).append(r.member()).append(&quot; — &quot;)</span>
-<span class="fc" id="L921">                    .append(r.detail()).append(&quot;\n&quot;);</span>
-<span class="fc" id="L922">        }</span>
-<span class="fc" id="L923">        sb.append(&quot;\nNo feature branch was deleted (branches are only &quot;</span>
-<span class="fc" id="L924">                + &quot;deleted after every &quot;).append(targetBranch)</span>
-<span class="fc" id="L925">                .append(&quot; push is confirmed).\n\n&quot;);</span>
-<span class="fc" id="L926">        sb.append(&quot;Recover with:\n&quot;);</span>
-<span class="fc" id="L927">        sb.append(&quot;  ./mvnw &quot;).append(WsGoal.PUSH.qualified())</span>
-<span class="fc" id="L928">                .append(&quot;               # lands the stranded &quot;)</span>
-<span class="fc" id="L929">                .append(targetBranch).append(&quot; commits\n&quot;);</span>
-<span class="fc" id="L930">        sb.append(&quot;  ./mvnw &quot;).append(WsGoal.CLEANUP_PUBLISH.qualified())</span>
-<span class="fc" id="L931">                .append(&quot;    # collects the kept feature branches&quot;);</span>
-<span class="fc" id="L932">        return sb.toString();</span>
+<span class="fc" id="L938">        StringBuilder sb = new StringBuilder();</span>
+<span class="fc" id="L939">        sb.append(&quot;Feature-finish stopped: &quot;).append(failures.size())</span>
+<span class="fc" id="L940">                .append(&quot; member(s) failed to push &quot;).append(targetBranch)</span>
+<span class="fc" id="L941">                .append(&quot; — their merge commits exist on local &quot;)</span>
+<span class="fc" id="L942">                .append(targetBranch).append(&quot; only:\n&quot;);</span>
+<span class="fc bfc" id="L943" title="All 2 branches covered.">        for (PushResult r : failures) {</span>
+<span class="fc" id="L944">            sb.append(&quot;  &quot;).append(r.member()).append(&quot; — &quot;)</span>
+<span class="fc" id="L945">                    .append(r.detail()).append(&quot;\n&quot;);</span>
+<span class="fc" id="L946">        }</span>
+<span class="fc" id="L947">        sb.append(&quot;\nNo feature branch was deleted (branches are only &quot;</span>
+<span class="fc" id="L948">                + &quot;deleted after every &quot;).append(targetBranch)</span>
+<span class="fc" id="L949">                .append(&quot; push is confirmed).\n\n&quot;);</span>
+<span class="fc" id="L950">        sb.append(&quot;Recover with:\n&quot;);</span>
+<span class="fc" id="L951">        sb.append(&quot;  ./mvnw &quot;).append(WsGoal.PUSH.qualified())</span>
+<span class="fc" id="L952">                .append(&quot;               # lands the stranded &quot;)</span>
+<span class="fc" id="L953">                .append(targetBranch).append(&quot; commits\n&quot;);</span>
+<span class="fc" id="L954">        sb.append(&quot;  ./mvnw &quot;).append(WsGoal.CLEANUP_PUBLISH.qualified())</span>
+<span class="fc" id="L955">                .append(&quot;    # collects the kept feature branches&quot;);</span>
+<span class="fc" id="L956">        return sb.toString();</span>
     }
 
     /**
@@ -950,18 +974,18 @@ class FeatureFinishSupport {
      */
     private static void stripWorkspaceRootPom(File wsRoot, String branchName,
                                               Log log) throws MojoException {
-<span class="fc" id="L953">        String qualifier = qualifierFromBranch(branchName);</span>
-<span class="fc" id="L954">        String current = readCurrentVersion(wsRoot, log);</span>
-<span class="pc bpc" id="L955" title="1 of 4 branches missed.">        if (current == null || !containsBranchQualifier(current, qualifier)) {</span>
-<span class="fc" id="L956">            return;</span>
+<span class="fc" id="L977">        String qualifier = qualifierFromBranch(branchName);</span>
+<span class="fc" id="L978">        String current = readCurrentVersion(wsRoot, log);</span>
+<span class="pc bpc" id="L979" title="1 of 4 branches missed.">        if (current == null || !containsBranchQualifier(current, qualifier)) {</span>
+<span class="fc" id="L980">            return;</span>
         }
-<span class="fc" id="L958">        String base = stripQualifier(current, qualifier);</span>
-<span class="fc" id="L959">        ReleaseSupport.setPomVersion(new File(wsRoot, &quot;pom.xml&quot;), current, base);</span>
-<span class="fc" id="L960">        log.info(&quot;    workspace root version: &quot; + current + &quot; → &quot; + base);</span>
-<span class="fc" id="L961">        ReleaseSupport.exec(wsRoot, log, &quot;git&quot;, &quot;add&quot;, &quot;pom.xml&quot;);</span>
-<span class="fc" id="L962">        ReleaseSupport.exec(wsRoot, log, &quot;git&quot;, &quot;commit&quot;, &quot;-m&quot;,</span>
+<span class="fc" id="L982">        String base = stripQualifier(current, qualifier);</span>
+<span class="fc" id="L983">        ReleaseSupport.setPomVersion(new File(wsRoot, &quot;pom.xml&quot;), current, base);</span>
+<span class="fc" id="L984">        log.info(&quot;    workspace root version: &quot; + current + &quot; → &quot; + base);</span>
+<span class="fc" id="L985">        ReleaseSupport.exec(wsRoot, log, &quot;git&quot;, &quot;add&quot;, &quot;pom.xml&quot;);</span>
+<span class="fc" id="L986">        ReleaseSupport.exec(wsRoot, log, &quot;git&quot;, &quot;commit&quot;, &quot;-m&quot;,</span>
                 &quot;merge-prep: strip branch qualifier from aggregator → &quot; + base);
-<span class="fc" id="L964">    }</span>
+<span class="fc" id="L988">    }</span>
 
     /**
      * Scan for stale feature branches across all subprojects and offer
@@ -986,73 +1010,73 @@ class FeatureFinishSupport {
                                            network.ike.plugin.support.IkePrompter prompter,
                                            Log log) {
         // Collect stale branches across all subprojects
-<span class="fc" id="L989">        Map&lt;String, List&lt;String&gt;&gt; staleBranches = new LinkedHashMap&lt;&gt;();</span>
-<span class="fc bfc" id="L990" title="All 2 branches covered.">        for (String name : components) {</span>
-<span class="fc" id="L991">            File dir = new File(root, name);</span>
-<span class="pc bpc" id="L992" title="1 of 2 branches missed.">            if (!new File(dir, &quot;.git&quot;).exists()) continue;</span>
+<span class="fc" id="L1013">        Map&lt;String, List&lt;String&gt;&gt; staleBranches = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L1014" title="All 2 branches covered.">        for (String name : components) {</span>
+<span class="fc" id="L1015">            File dir = new File(root, name);</span>
+<span class="pc bpc" id="L1016" title="1 of 2 branches missed.">            if (!new File(dir, &quot;.git&quot;).exists()) continue;</span>
 
-<span class="fc" id="L994">            List&lt;String&gt; merged = VcsOperations.mergedBranches(</span>
+<span class="fc" id="L1018">            List&lt;String&gt; merged = VcsOperations.mergedBranches(</span>
                     dir, targetBranch, &quot;feature/&quot;);
-<span class="fc" id="L996">            List&lt;String&gt; stale = merged.stream()</span>
-<span class="pc bpc" id="L997" title="1 of 2 branches missed.">                    .filter(b -&gt; !b.equals(finishedBranch))</span>
-<span class="fc" id="L998">                    .toList();</span>
-<span class="pc bpc" id="L999" title="1 of 2 branches missed.">            if (!stale.isEmpty()) {</span>
-<span class="nc" id="L1000">                staleBranches.put(name, stale);</span>
+<span class="fc" id="L1020">            List&lt;String&gt; stale = merged.stream()</span>
+<span class="pc bpc" id="L1021" title="1 of 2 branches missed.">                    .filter(b -&gt; !b.equals(finishedBranch))</span>
+<span class="fc" id="L1022">                    .toList();</span>
+<span class="pc bpc" id="L1023" title="1 of 2 branches missed.">            if (!stale.isEmpty()) {</span>
+<span class="nc" id="L1024">                staleBranches.put(name, stale);</span>
             }
-<span class="fc" id="L1002">        }</span>
+<span class="fc" id="L1026">        }</span>
 
-<span class="pc bpc" id="L1004" title="1 of 2 branches missed.">        if (staleBranches.isEmpty()) return;</span>
+<span class="pc bpc" id="L1028" title="1 of 2 branches missed.">        if (staleBranches.isEmpty()) return;</span>
 
         // Collect unique branch names with last-commit dates
-<span class="nc" id="L1007">        Set&lt;String&gt; uniqueBranches = new TreeSet&lt;&gt;();</span>
-<span class="nc" id="L1008">        staleBranches.values().forEach(uniqueBranches::addAll);</span>
+<span class="nc" id="L1031">        Set&lt;String&gt; uniqueBranches = new TreeSet&lt;&gt;();</span>
+<span class="nc" id="L1032">        staleBranches.values().forEach(uniqueBranches::addAll);</span>
 
-<span class="nc" id="L1010">        log.info(&quot;&quot;);</span>
-<span class="nc" id="L1011">        log.info(&quot;  Stale feature branches (merged into &quot; + targetBranch + &quot;):&quot;);</span>
-<span class="nc bnc" id="L1012" title="All 2 branches missed.">        for (String branch : uniqueBranches) {</span>
+<span class="nc" id="L1034">        log.info(&quot;&quot;);</span>
+<span class="nc" id="L1035">        log.info(&quot;  Stale feature branches (merged into &quot; + targetBranch + &quot;):&quot;);</span>
+<span class="nc bnc" id="L1036" title="All 2 branches missed.">        for (String branch : uniqueBranches) {</span>
             // Get date from first subproject that has it
-<span class="nc" id="L1014">            String date = &quot;unknown&quot;;</span>
-<span class="nc bnc" id="L1015" title="All 2 branches missed.">            for (Map.Entry&lt;String, List&lt;String&gt;&gt; entry : staleBranches.entrySet()) {</span>
-<span class="nc bnc" id="L1016" title="All 2 branches missed.">                if (entry.getValue().contains(branch)) {</span>
-<span class="nc" id="L1017">                    date = VcsOperations.branchLastCommitDate(</span>
-<span class="nc" id="L1018">                            new File(root, entry.getKey()), branch);</span>
-<span class="nc" id="L1019">                    break;</span>
+<span class="nc" id="L1038">            String date = &quot;unknown&quot;;</span>
+<span class="nc bnc" id="L1039" title="All 2 branches missed.">            for (Map.Entry&lt;String, List&lt;String&gt;&gt; entry : staleBranches.entrySet()) {</span>
+<span class="nc bnc" id="L1040" title="All 2 branches missed.">                if (entry.getValue().contains(branch)) {</span>
+<span class="nc" id="L1041">                    date = VcsOperations.branchLastCommitDate(</span>
+<span class="nc" id="L1042">                            new File(root, entry.getKey()), branch);</span>
+<span class="nc" id="L1043">                    break;</span>
                 }
-<span class="nc" id="L1021">            }</span>
-<span class="nc" id="L1022">            int subprojectCount = (int) staleBranches.values().stream()</span>
-<span class="nc" id="L1023">                    .filter(list -&gt; list.contains(branch))</span>
-<span class="nc" id="L1024">                    .count();</span>
-<span class="nc" id="L1025">            log.info(&quot;    &quot; + branch + &quot; (&quot; + subprojectCount</span>
-<span class="nc bnc" id="L1026" title="All 2 branches missed.">                    + &quot; subproject&quot; + (subprojectCount == 1 ? &quot;&quot; : &quot;s&quot;)</span>
+<span class="nc" id="L1045">            }</span>
+<span class="nc" id="L1046">            int subprojectCount = (int) staleBranches.values().stream()</span>
+<span class="nc" id="L1047">                    .filter(list -&gt; list.contains(branch))</span>
+<span class="nc" id="L1048">                    .count();</span>
+<span class="nc" id="L1049">            log.info(&quot;    &quot; + branch + &quot; (&quot; + subprojectCount</span>
+<span class="nc bnc" id="L1050" title="All 2 branches missed.">                    + &quot; subproject&quot; + (subprojectCount == 1 ? &quot;&quot; : &quot;s&quot;)</span>
                     + &quot;, last commit: &quot; + date + &quot;)&quot;);
-<span class="nc" id="L1028">        }</span>
+<span class="nc" id="L1052">        }</span>
 
         // Prompt for deletion. Default &quot;no&quot; so non-interactive runs
         // (batch mode) leave the branches in place.
-<span class="nc" id="L1032">        log.info(&quot;&quot;);</span>
-<span class="nc" id="L1033">        String prompt = &quot;Delete &quot; + uniqueBranches.size() + &quot; stale branch&quot;</span>
-<span class="nc bnc" id="L1034" title="All 2 branches missed.">                + (uniqueBranches.size() == 1 ? &quot;&quot; : &quot;es&quot;) + &quot;?&quot;;</span>
+<span class="nc" id="L1056">        log.info(&quot;&quot;);</span>
+<span class="nc" id="L1057">        String prompt = &quot;Delete &quot; + uniqueBranches.size() + &quot; stale branch&quot;</span>
+<span class="nc bnc" id="L1058" title="All 2 branches missed.">                + (uniqueBranches.size() == 1 ? &quot;&quot; : &quot;es&quot;) + &quot;?&quot;;</span>
 
-<span class="nc bnc" id="L1036" title="All 4 branches missed.">        boolean delete = prompter != null &amp;&amp; prompter.confirm(prompt, false);</span>
+<span class="nc bnc" id="L1060" title="All 4 branches missed.">        boolean delete = prompter != null &amp;&amp; prompter.confirm(prompt, false);</span>
 
-<span class="nc bnc" id="L1038" title="All 2 branches missed.">        if (delete) {</span>
-<span class="nc bnc" id="L1039" title="All 2 branches missed.">            for (Map.Entry&lt;String, List&lt;String&gt;&gt; entry : staleBranches.entrySet()) {</span>
-<span class="nc" id="L1040">                File dir = new File(root, entry.getKey());</span>
-<span class="nc bnc" id="L1041" title="All 2 branches missed.">                for (String branch : entry.getValue()) {</span>
+<span class="nc bnc" id="L1062" title="All 2 branches missed.">        if (delete) {</span>
+<span class="nc bnc" id="L1063" title="All 2 branches missed.">            for (Map.Entry&lt;String, List&lt;String&gt;&gt; entry : staleBranches.entrySet()) {</span>
+<span class="nc" id="L1064">                File dir = new File(root, entry.getKey());</span>
+<span class="nc bnc" id="L1065" title="All 2 branches missed.">                for (String branch : entry.getValue()) {</span>
                     try {
-<span class="nc" id="L1043">                        VcsOperations.deleteBranch(dir, log, branch);</span>
-<span class="nc" id="L1044">                        log.info(&quot;    deleted: &quot; + entry.getKey() + &quot;/&quot; + branch);</span>
-<span class="nc" id="L1045">                    } catch (MojoException e) {</span>
-<span class="nc" id="L1046">                        log.warn(&quot;    could not delete &quot; + entry.getKey()</span>
-<span class="nc" id="L1047">                                + &quot;/&quot; + branch + &quot;: &quot; + e.getMessage());</span>
-<span class="nc" id="L1048">                    }</span>
-<span class="nc" id="L1049">                }</span>
-<span class="nc" id="L1050">            }</span>
-<span class="nc" id="L1051">            log.info(&quot;  Stale branches cleaned up.&quot;);</span>
+<span class="nc" id="L1067">                        VcsOperations.deleteBranch(dir, log, branch);</span>
+<span class="nc" id="L1068">                        log.info(&quot;    deleted: &quot; + entry.getKey() + &quot;/&quot; + branch);</span>
+<span class="nc" id="L1069">                    } catch (MojoException e) {</span>
+<span class="nc" id="L1070">                        log.warn(&quot;    could not delete &quot; + entry.getKey()</span>
+<span class="nc" id="L1071">                                + &quot;/&quot; + branch + &quot;: &quot; + e.getMessage());</span>
+<span class="nc" id="L1072">                    }</span>
+<span class="nc" id="L1073">                }</span>
+<span class="nc" id="L1074">            }</span>
+<span class="nc" id="L1075">            log.info(&quot;  Stale branches cleaned up.&quot;);</span>
         } else {
-<span class="nc" id="L1053">            log.info(&quot;  Skipping stale branch cleanup.&quot;);</span>
+<span class="nc" id="L1077">            log.info(&quot;  Skipping stale branch cleanup.&quot;);</span>
         }
-<span class="nc" id="L1055">    }</span>
+<span class="nc" id="L1079">    }</span>
 
     // ── Post-merge qualifier guard ────────────────────────────────
 
@@ -1072,11 +1096,11 @@ class FeatureFinishSupport {
      */
     static void verifyAndFixQualifiers(File dir, String branchName, Log log)
             throws MojoException {
-<span class="fc" id="L1075">        String qualifier = qualifierFromBranch(branchName);</span>
-<span class="pc bpc" id="L1076" title="1 of 2 branches missed.">        if (qualifier == null) return;</span>
+<span class="fc" id="L1099">        String qualifier = qualifierFromBranch(branchName);</span>
+<span class="pc bpc" id="L1100" title="1 of 2 branches missed.">        if (qualifier == null) return;</span>
 
-<span class="fc" id="L1078">        List&lt;File&gt; allPoms = ReleaseSupport.findPomFiles(dir);</span>
-<span class="fc" id="L1079">        List&lt;String&gt; contaminated = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L1102">        List&lt;File&gt; allPoms = ReleaseSupport.findPomFiles(dir);</span>
+<span class="fc" id="L1103">        List&lt;String&gt; contaminated = new ArrayList&lt;&gt;();</span>
 
         // Match only Maven version coordinates that still carry the
         // branch qualifier — i.e. &lt;digits&gt;(.&lt;digits&gt;)*-&lt;qualifier&gt;-SNAPSHOT.
@@ -1084,50 +1108,50 @@ class FeatureFinishSupport {
         // also flagged legitimate artifactIds, groupIds, and property
         // names that happened to share the qualifier substring
         // (ike-issues#292).
-<span class="fc" id="L1087">        Pattern qualifiedVersion = Pattern.compile(</span>
-<span class="fc" id="L1088">                &quot;\\b\\d+(?:\\.\\d+)*-&quot; + Pattern.quote(qualifier) + &quot;-SNAPSHOT\\b&quot;);</span>
+<span class="fc" id="L1111">        Pattern qualifiedVersion = Pattern.compile(</span>
+<span class="fc" id="L1112">                &quot;\\b\\d+(?:\\.\\d+)*-&quot; + Pattern.quote(qualifier) + &quot;-SNAPSHOT\\b&quot;);</span>
 
-<span class="fc bfc" id="L1090" title="All 2 branches covered.">        for (File pom : allPoms) {</span>
+<span class="fc bfc" id="L1114" title="All 2 branches covered.">        for (File pom : allPoms) {</span>
             try {
-<span class="fc" id="L1092">                String content = Files.readString(pom.toPath(), StandardCharsets.UTF_8);</span>
-<span class="fc bfc" id="L1093" title="All 2 branches covered.">                if (qualifiedVersion.matcher(content).find()) {</span>
-<span class="fc" id="L1094">                    contaminated.add(dir.toPath().relativize(pom.toPath()).toString());</span>
+<span class="fc" id="L1116">                String content = Files.readString(pom.toPath(), StandardCharsets.UTF_8);</span>
+<span class="fc bfc" id="L1117" title="All 2 branches covered.">                if (qualifiedVersion.matcher(content).find()) {</span>
+<span class="fc" id="L1118">                    contaminated.add(dir.toPath().relativize(pom.toPath()).toString());</span>
                 }
-<span class="nc" id="L1096">            } catch (IOException e) {</span>
-<span class="nc" id="L1097">                log.warn(&quot;    Could not read &quot; + pom + &quot;: &quot; + e.getMessage());</span>
-<span class="fc" id="L1098">            }</span>
-<span class="fc" id="L1099">        }</span>
+<span class="nc" id="L1120">            } catch (IOException e) {</span>
+<span class="nc" id="L1121">                log.warn(&quot;    Could not read &quot; + pom + &quot;: &quot; + e.getMessage());</span>
+<span class="fc" id="L1122">            }</span>
+<span class="fc" id="L1123">        }</span>
 
-<span class="fc bfc" id="L1101" title="All 2 branches covered.">        if (contaminated.isEmpty()) return;</span>
+<span class="fc bfc" id="L1125" title="All 2 branches covered.">        if (contaminated.isEmpty()) return;</span>
 
-<span class="fc" id="L1103">        log.warn(&quot;    Post-merge guard: &quot; + contaminated.size()</span>
+<span class="fc" id="L1127">        log.warn(&quot;    Post-merge guard: &quot; + contaminated.size()</span>
                 + &quot; POM(s) still contain branch qualifier '&quot; + qualifier + &quot;'&quot;);
-<span class="fc bfc" id="L1105" title="All 2 branches covered.">        for (String path : contaminated) {</span>
-<span class="fc" id="L1106">            log.warn(&quot;      &quot; + path);</span>
-<span class="fc" id="L1107">        }</span>
+<span class="fc bfc" id="L1129" title="All 2 branches covered.">        for (String path : contaminated) {</span>
+<span class="fc" id="L1130">            log.warn(&quot;      &quot; + path);</span>
+<span class="fc" id="L1131">        }</span>
 
         // Auto-strip and commit
-<span class="fc" id="L1110">        stripAllBranchQualifiedVersions(dir, qualifier, log);</span>
+<span class="fc" id="L1134">        stripAllBranchQualifiedVersions(dir, qualifier, log);</span>
 
         // Also strip the artifact version if still qualified
-<span class="fc" id="L1113">        String currentVersion = readCurrentVersion(dir, log);</span>
-<span class="pc bpc" id="L1114" title="1 of 2 branches missed.">        if (currentVersion != null</span>
-<span class="pc bpc" id="L1115" title="1 of 2 branches missed.">                &amp;&amp; containsBranchQualifier(currentVersion, qualifier)) {</span>
-<span class="fc" id="L1116">            String baseVersion = stripQualifier(currentVersion, qualifier);</span>
-<span class="fc" id="L1117">            setAllVersions(dir, currentVersion, baseVersion, log);</span>
-<span class="fc" id="L1118">            log.info(&quot;    Auto-fixed: &quot; + currentVersion + &quot; → &quot; + baseVersion);</span>
+<span class="fc" id="L1137">        String currentVersion = readCurrentVersion(dir, log);</span>
+<span class="pc bpc" id="L1138" title="1 of 2 branches missed.">        if (currentVersion != null</span>
+<span class="pc bpc" id="L1139" title="1 of 2 branches missed.">                &amp;&amp; containsBranchQualifier(currentVersion, qualifier)) {</span>
+<span class="fc" id="L1140">            String baseVersion = stripQualifier(currentVersion, qualifier);</span>
+<span class="fc" id="L1141">            setAllVersions(dir, currentVersion, baseVersion, log);</span>
+<span class="fc" id="L1142">            log.info(&quot;    Auto-fixed: &quot; + currentVersion + &quot; → &quot; + baseVersion);</span>
         }
 
-<span class="fc" id="L1121">        ReleaseSupport.exec(dir, log, &quot;git&quot;, &quot;add&quot;, &quot;-A&quot;);</span>
-<span class="fc" id="L1122">        String status = ReleaseSupport.execCapture(dir,</span>
+<span class="fc" id="L1145">        ReleaseSupport.exec(dir, log, &quot;git&quot;, &quot;add&quot;, &quot;-A&quot;);</span>
+<span class="fc" id="L1146">        String status = ReleaseSupport.execCapture(dir,</span>
                 &quot;git&quot;, &quot;status&quot;, &quot;--porcelain&quot;);
-<span class="pc bpc" id="L1124" title="1 of 2 branches missed.">        if (!status.isEmpty()) {</span>
-<span class="fc" id="L1125">            ReleaseSupport.exec(dir, log, &quot;git&quot;, &quot;commit&quot;, &quot;-m&quot;,</span>
+<span class="pc bpc" id="L1148" title="1 of 2 branches missed.">        if (!status.isEmpty()) {</span>
+<span class="fc" id="L1149">            ReleaseSupport.exec(dir, log, &quot;git&quot;, &quot;commit&quot;, &quot;-m&quot;,</span>
                     &quot;fixup: strip residual branch qualifier '&quot;
                             + qualifier + &quot;' after merge&quot;);
-<span class="fc" id="L1128">            log.info(&quot;    Auto-fixed and committed qualifier cleanup&quot;);</span>
+<span class="fc" id="L1152">            log.info(&quot;    Auto-fixed and committed qualifier cleanup&quot;);</span>
         }
-<span class="fc" id="L1130">    }</span>
+<span class="fc" id="L1154">    }</span>
 
     /**
      * Scan a subproject directory for any version strings containing a
@@ -1142,38 +1166,38 @@ class FeatureFinishSupport {
      * @return list of relative POM paths containing the qualifier
      */
     static List&lt;String&gt; findQualifierContamination(File dir, String qualifier) {
-<span class="nc" id="L1145">        List&lt;String&gt; contaminated = new ArrayList&lt;&gt;();</span>
-<span class="nc bnc" id="L1146" title="All 2 branches missed.">        if (qualifier == null) return contaminated;</span>
+<span class="nc" id="L1169">        List&lt;String&gt; contaminated = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L1170" title="All 2 branches missed.">        if (qualifier == null) return contaminated;</span>
 
         List&lt;File&gt; allPoms;
         try {
-<span class="nc" id="L1150">            allPoms = ReleaseSupport.findPomFiles(dir);</span>
-<span class="nc" id="L1151">        } catch (MojoException e) {</span>
-<span class="nc" id="L1152">            return contaminated;</span>
-<span class="nc" id="L1153">        }</span>
+<span class="nc" id="L1174">            allPoms = ReleaseSupport.findPomFiles(dir);</span>
+<span class="nc" id="L1175">        } catch (MojoException e) {</span>
+<span class="nc" id="L1176">            return contaminated;</span>
+<span class="nc" id="L1177">        }</span>
 
-<span class="nc bnc" id="L1155" title="All 2 branches missed.">        for (File pom : allPoms) {</span>
+<span class="nc bnc" id="L1179" title="All 2 branches missed.">        for (File pom : allPoms) {</span>
             try {
-<span class="nc" id="L1157">                String content = Files.readString(pom.toPath(), StandardCharsets.UTF_8);</span>
-<span class="nc bnc" id="L1158" title="All 2 branches missed.">                if (content.contains(&quot;-&quot; + qualifier + &quot;-&quot;)) {</span>
-<span class="nc" id="L1159">                    contaminated.add(dir.toPath().relativize(pom.toPath()).toString());</span>
+<span class="nc" id="L1181">                String content = Files.readString(pom.toPath(), StandardCharsets.UTF_8);</span>
+<span class="nc bnc" id="L1182" title="All 2 branches missed.">                if (content.contains(&quot;-&quot; + qualifier + &quot;-&quot;)) {</span>
+<span class="nc" id="L1183">                    contaminated.add(dir.toPath().relativize(pom.toPath()).toString());</span>
                 }
-<span class="nc" id="L1161">            } catch (IOException ignored) {</span>
-<span class="nc" id="L1162">            }</span>
-<span class="nc" id="L1163">        }</span>
+<span class="nc" id="L1185">            } catch (IOException ignored) {</span>
+<span class="nc" id="L1186">            }</span>
+<span class="nc" id="L1187">        }</span>
 
-<span class="nc" id="L1165">        return contaminated;</span>
+<span class="nc" id="L1189">        return contaminated;</span>
     }
 
     // ── Internal helpers ─────────────────────────────────────────
 
     private static String readCurrentVersion(File dir, Log log) {
         try {
-<span class="fc" id="L1172">            return ReleaseSupport.readPomVersion(new File(dir, &quot;pom.xml&quot;));</span>
-<span class="nc" id="L1173">        } catch (MojoException e) {</span>
-<span class="nc" id="L1174">            log.warn(&quot;    Could not read version from &quot; + dir.getName()</span>
-<span class="nc" id="L1175">                    + &quot;/pom.xml: &quot; + e.getMessage());</span>
-<span class="nc" id="L1176">            return null;</span>
+<span class="fc" id="L1196">            return ReleaseSupport.readPomVersion(new File(dir, &quot;pom.xml&quot;));</span>
+<span class="nc" id="L1197">        } catch (MojoException e) {</span>
+<span class="nc" id="L1198">            log.warn(&quot;    Could not read version from &quot; + dir.getName()</span>
+<span class="nc" id="L1199">                    + &quot;/pom.xml: &quot; + e.getMessage());</span>
+<span class="nc" id="L1200">            return null;</span>
         }
     }
 
@@ -1193,7 +1217,7 @@ class FeatureFinishSupport {
      * @return the qualifier as it appears in version strings
      */
     private static String qualifierFromBranch(String branchName) {
-<span class="fc" id="L1196">        return VersionSupport.safeBranchName(branchName);</span>
+<span class="fc" id="L1220">        return VersionSupport.safeBranchName(branchName);</span>
     }
 
     /**
@@ -1206,9 +1230,9 @@ class FeatureFinishSupport {
      * @return true if the version is a SNAPSHOT containing the qualifier
      */
     private static boolean containsBranchQualifier(String version, String qualifier) {
-<span class="pc bpc" id="L1209" title="1 of 2 branches missed.">        return version != null</span>
-<span class="fc bfc" id="L1210" title="All 2 branches covered.">                &amp;&amp; version.endsWith(&quot;-SNAPSHOT&quot;)</span>
-<span class="fc bfc" id="L1211" title="All 2 branches covered.">                &amp;&amp; version.contains(&quot;-&quot; + qualifier + &quot;-&quot;);</span>
+<span class="pc bpc" id="L1233" title="1 of 2 branches missed.">        return version != null</span>
+<span class="fc bfc" id="L1234" title="All 2 branches covered.">                &amp;&amp; version.endsWith(&quot;-SNAPSHOT&quot;)</span>
+<span class="fc bfc" id="L1235" title="All 2 branches covered.">                &amp;&amp; version.contains(&quot;-&quot; + qualifier + &quot;-&quot;);</span>
     }
 
     /**
@@ -1219,7 +1243,7 @@ class FeatureFinishSupport {
      * @return base SNAPSHOT version
      */
     private static String stripQualifier(String version, String qualifier) {
-<span class="fc" id="L1222">        return version.replace(&quot;-&quot; + qualifier + &quot;-SNAPSHOT&quot;, &quot;-SNAPSHOT&quot;);</span>
+<span class="fc" id="L1246">        return version.replace(&quot;-&quot; + qualifier + &quot;-SNAPSHOT&quot;, &quot;-SNAPSHOT&quot;);</span>
     }
 
     /**
@@ -1248,88 +1272,88 @@ class FeatureFinishSupport {
                                                          String qualifier,
                                                          Log log)
             throws MojoException {
-<span class="pc bpc" id="L1251" title="1 of 2 branches missed.">        if (qualifier == null) return;</span>
+<span class="pc bpc" id="L1275" title="1 of 2 branches missed.">        if (qualifier == null) return;</span>
 
-<span class="fc" id="L1253">        List&lt;File&gt; allPoms = ReleaseSupport.findPomFiles(dir);</span>
+<span class="fc" id="L1277">        List&lt;File&gt; allPoms = ReleaseSupport.findPomFiles(dir);</span>
 
-<span class="fc bfc" id="L1255" title="All 2 branches covered.">        for (File pom : allPoms) {</span>
+<span class="fc bfc" id="L1279" title="All 2 branches covered.">        for (File pom : allPoms) {</span>
             try {
-<span class="fc" id="L1257">                PomModel model = PomModel.parse(pom.toPath());</span>
-<span class="fc" id="L1258">                String content = model.content();</span>
-<span class="fc" id="L1259">                String updated = content;</span>
+<span class="fc" id="L1281">                PomModel model = PomModel.parse(pom.toPath());</span>
+<span class="fc" id="L1282">                String content = model.content();</span>
+<span class="fc" id="L1283">                String updated = content;</span>
 
                 // Strip qualified properties
-<span class="fc bfc" id="L1262" title="All 2 branches covered.">                for (Map.Entry&lt;String, String&gt; entry : model.properties().entrySet()) {</span>
-<span class="fc" id="L1263">                    String value = entry.getValue();</span>
-<span class="fc bfc" id="L1264" title="All 2 branches covered.">                    if (containsBranchQualifier(value, qualifier)) {</span>
-<span class="fc" id="L1265">                        String base = stripQualifier(value, qualifier);</span>
-<span class="fc" id="L1266">                        updated = PomModel.updateProperty(</span>
-<span class="fc" id="L1267">                                updated, entry.getKey(), base);</span>
-<span class="fc" id="L1268">                        log.debug(&quot;    property &quot; + entry.getKey()</span>
+<span class="fc bfc" id="L1286" title="All 2 branches covered.">                for (Map.Entry&lt;String, String&gt; entry : model.properties().entrySet()) {</span>
+<span class="fc" id="L1287">                    String value = entry.getValue();</span>
+<span class="fc bfc" id="L1288" title="All 2 branches covered.">                    if (containsBranchQualifier(value, qualifier)) {</span>
+<span class="fc" id="L1289">                        String base = stripQualifier(value, qualifier);</span>
+<span class="fc" id="L1290">                        updated = PomModel.updateProperty(</span>
+<span class="fc" id="L1291">                                updated, entry.getKey(), base);</span>
+<span class="fc" id="L1292">                        log.debug(&quot;    property &quot; + entry.getKey()</span>
                                 + &quot;: &quot; + value + &quot; → &quot; + base
-<span class="fc" id="L1270">                                + &quot; in &quot; + pom.getName());</span>
+<span class="fc" id="L1294">                                + &quot; in &quot; + pom.getName());</span>
                     }
-<span class="fc" id="L1272">                }</span>
+<span class="fc" id="L1296">                }</span>
 
                 // Strip qualified dependencies (including BOM imports)
-<span class="fc bfc" id="L1275" title="All 2 branches covered.">                for (Dependency dep : model.allDependencies()) {</span>
-<span class="fc" id="L1276">                    String version = dep.getVersion();</span>
-<span class="fc bfc" id="L1277" title="All 2 branches covered.">                    if (containsBranchQualifier(version, qualifier)) {</span>
-<span class="fc" id="L1278">                        String base = stripQualifier(version, qualifier);</span>
-<span class="fc" id="L1279">                        updated = PomModel.updateDependencyVersion(</span>
-<span class="fc" id="L1280">                                updated, dep.getGroupId(),</span>
-<span class="fc" id="L1281">                                dep.getArtifactId(), base);</span>
-<span class="fc" id="L1282">                        log.debug(&quot;    dependency &quot; + dep.getGroupId()</span>
-<span class="fc" id="L1283">                                + &quot;:&quot; + dep.getArtifactId()</span>
+<span class="fc bfc" id="L1299" title="All 2 branches covered.">                for (Dependency dep : model.allDependencies()) {</span>
+<span class="fc" id="L1300">                    String version = dep.getVersion();</span>
+<span class="fc bfc" id="L1301" title="All 2 branches covered.">                    if (containsBranchQualifier(version, qualifier)) {</span>
+<span class="fc" id="L1302">                        String base = stripQualifier(version, qualifier);</span>
+<span class="fc" id="L1303">                        updated = PomModel.updateDependencyVersion(</span>
+<span class="fc" id="L1304">                                updated, dep.getGroupId(),</span>
+<span class="fc" id="L1305">                                dep.getArtifactId(), base);</span>
+<span class="fc" id="L1306">                        log.debug(&quot;    dependency &quot; + dep.getGroupId()</span>
+<span class="fc" id="L1307">                                + &quot;:&quot; + dep.getArtifactId()</span>
                                 + &quot;: &quot; + version + &quot; → &quot; + base
-<span class="fc" id="L1285">                                + &quot; in &quot; + pom.getName());</span>
+<span class="fc" id="L1309">                                + &quot; in &quot; + pom.getName());</span>
                     }
-<span class="fc" id="L1287">                }</span>
+<span class="fc" id="L1311">                }</span>
 
                 // Strip qualified parent version (#241: match full GA)
-<span class="fc" id="L1290">                Parent parent = model.parent();</span>
-<span class="fc bfc" id="L1291" title="All 2 branches covered.">                if (parent != null</span>
-<span class="pc bpc" id="L1292" title="1 of 2 branches missed.">                        &amp;&amp; containsBranchQualifier(parent.getVersion(), qualifier)) {</span>
-<span class="nc" id="L1293">                    String base = stripQualifier(parent.getVersion(), qualifier);</span>
-<span class="nc" id="L1294">                    updated = PomModel.updateParentVersion(</span>
-<span class="nc" id="L1295">                            updated, parent.getGroupId(),</span>
-<span class="nc" id="L1296">                            parent.getArtifactId(), base);</span>
-<span class="nc" id="L1297">                    log.debug(&quot;    parent &quot; + parent.getGroupId() + &quot;:&quot;</span>
-<span class="nc" id="L1298">                            + parent.getArtifactId()</span>
-<span class="nc" id="L1299">                            + &quot;: &quot; + parent.getVersion() + &quot; → &quot; + base</span>
-<span class="nc" id="L1300">                            + &quot; in &quot; + pom.getName());</span>
+<span class="fc" id="L1314">                Parent parent = model.parent();</span>
+<span class="fc bfc" id="L1315" title="All 2 branches covered.">                if (parent != null</span>
+<span class="pc bpc" id="L1316" title="1 of 2 branches missed.">                        &amp;&amp; containsBranchQualifier(parent.getVersion(), qualifier)) {</span>
+<span class="nc" id="L1317">                    String base = stripQualifier(parent.getVersion(), qualifier);</span>
+<span class="nc" id="L1318">                    updated = PomModel.updateParentVersion(</span>
+<span class="nc" id="L1319">                            updated, parent.getGroupId(),</span>
+<span class="nc" id="L1320">                            parent.getArtifactId(), base);</span>
+<span class="nc" id="L1321">                    log.debug(&quot;    parent &quot; + parent.getGroupId() + &quot;:&quot;</span>
+<span class="nc" id="L1322">                            + parent.getArtifactId()</span>
+<span class="nc" id="L1323">                            + &quot;: &quot; + parent.getVersion() + &quot; → &quot; + base</span>
+<span class="nc" id="L1324">                            + &quot; in &quot; + pom.getName());</span>
                 }
 
-<span class="fc bfc" id="L1303" title="All 2 branches covered.">                if (!updated.equals(content)) {</span>
-<span class="fc" id="L1304">                    Files.writeString(pom.toPath(), updated, StandardCharsets.UTF_8);</span>
+<span class="fc bfc" id="L1327" title="All 2 branches covered.">                if (!updated.equals(content)) {</span>
+<span class="fc" id="L1328">                    Files.writeString(pom.toPath(), updated, StandardCharsets.UTF_8);</span>
                 }
-<span class="nc" id="L1306">            } catch (IOException e) {</span>
-<span class="nc" id="L1307">                log.warn(&quot;    Could not strip versions in &quot; + pom + &quot;: &quot;</span>
-<span class="nc" id="L1308">                        + e.getMessage());</span>
-<span class="fc" id="L1309">            }</span>
-<span class="fc" id="L1310">        }</span>
-<span class="fc" id="L1311">    }</span>
+<span class="nc" id="L1330">            } catch (IOException e) {</span>
+<span class="nc" id="L1331">                log.warn(&quot;    Could not strip versions in &quot; + pom + &quot;: &quot;</span>
+<span class="nc" id="L1332">                        + e.getMessage());</span>
+<span class="fc" id="L1333">            }</span>
+<span class="fc" id="L1334">        }</span>
+<span class="fc" id="L1335">    }</span>
 
     static void setAllVersions(File dir, String oldVersion, String newVersion,
                                  Log log) throws MojoException {
-<span class="fc" id="L1315">        File pom = new File(dir, &quot;pom.xml&quot;);</span>
-<span class="fc" id="L1316">        ReleaseSupport.setPomVersion(pom, oldVersion, newVersion);</span>
+<span class="fc" id="L1339">        File pom = new File(dir, &quot;pom.xml&quot;);</span>
+<span class="fc" id="L1340">        ReleaseSupport.setPomVersion(pom, oldVersion, newVersion);</span>
 
-<span class="fc" id="L1318">        List&lt;File&gt; allPoms = ReleaseSupport.findPomFiles(dir);</span>
-<span class="fc bfc" id="L1319" title="All 2 branches covered.">        for (File subPom : allPoms) {</span>
-<span class="fc bfc" id="L1320" title="All 2 branches covered.">            if (subPom.equals(pom)) continue;</span>
+<span class="fc" id="L1342">        List&lt;File&gt; allPoms = ReleaseSupport.findPomFiles(dir);</span>
+<span class="fc bfc" id="L1343" title="All 2 branches covered.">        for (File subPom : allPoms) {</span>
+<span class="fc bfc" id="L1344" title="All 2 branches covered.">            if (subPom.equals(pom)) continue;</span>
             try {
-<span class="fc" id="L1322">                String content = Files.readString(subPom.toPath(), StandardCharsets.UTF_8);</span>
-<span class="pc bpc" id="L1323" title="1 of 2 branches missed.">                if (content.contains(&quot;&lt;version&gt;&quot; + oldVersion + &quot;&lt;/version&gt;&quot;)) {</span>
-<span class="fc" id="L1324">                    String updated = content.replace(</span>
+<span class="fc" id="L1346">                String content = Files.readString(subPom.toPath(), StandardCharsets.UTF_8);</span>
+<span class="pc bpc" id="L1347" title="1 of 2 branches missed.">                if (content.contains(&quot;&lt;version&gt;&quot; + oldVersion + &quot;&lt;/version&gt;&quot;)) {</span>
+<span class="fc" id="L1348">                    String updated = content.replace(</span>
                             &quot;&lt;version&gt;&quot; + oldVersion + &quot;&lt;/version&gt;&quot;,
                             &quot;&lt;version&gt;&quot; + newVersion + &quot;&lt;/version&gt;&quot;);
-<span class="fc" id="L1327">                    Files.writeString(subPom.toPath(), updated, StandardCharsets.UTF_8);</span>
+<span class="fc" id="L1351">                    Files.writeString(subPom.toPath(), updated, StandardCharsets.UTF_8);</span>
                 }
-<span class="nc" id="L1329">            } catch (IOException e) {</span>
-<span class="nc" id="L1330">                log.warn(&quot;    Could not update &quot; + subPom + &quot;: &quot; + e.getMessage());</span>
-<span class="fc" id="L1331">            }</span>
-<span class="fc" id="L1332">        }</span>
-<span class="fc" id="L1333">    }</span>
+<span class="nc" id="L1353">            } catch (IOException e) {</span>
+<span class="nc" id="L1354">                log.warn(&quot;    Could not update &quot; + subPom + &quot;: &quot; + e.getMessage());</span>
+<span class="fc" id="L1355">            }</span>
+<span class="fc" id="L1356">        }</span>
+<span class="fc" id="L1357">    }</span>
 }
 </pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.15.202606040825</span></div></body></html>

@@ -40,7 +40,10 @@ import java.util.Set;
  * {@code main} from {@code origin/main} via {@link RefreshMainSupport}
  * so the feature is not landed on top of stale main. If the refresh
  * would produce file conflicts, the goal hard-errors before touching
- * any feature branch. See ike-issues#284.
+ * any feature branch. See ike-issues#284. A bare repository (a working
+ * set of one, no {@code workspace.yaml}) refreshes the same way; for a
+ * local-origin sibling that brings in the parent's newer {@code main}
+ * (ike-issues#1441).
  *
  * <p>When to use: most features. Feature branch history is disposable.
  * Target branch gets one clean commit.
@@ -811,6 +814,12 @@ public class FeatureFinishSquashDraftMojo extends AbstractWorkspaceMojo {
         if (!gitStatus(dir).isEmpty()) {
             throw new MojoException("Uncommitted changes. Commit or stash first.");
         }
+
+        // Squash onto current main, not whatever main was when the branch
+        // was cut: for a local-origin sibling this takes in the parent's
+        // newer main, so the landing below is a fast-forward of the
+        // parent. Draft previews read-only (#570). ike-issues#1441.
+        FeatureFinishSupport.refreshBareTarget(dir, targetBranch, publish, getLog());
 
         // #531: auto-generate the squash commit message from this repo's
         // feature-branch commit history when -Dmessage was not supplied.

@@ -34,6 +34,13 @@ import java.util.Set;
  * same file on main without push/pull" case), the goal hard-errors
  * before touching any feature branch. See ike-issues#284.
  *
+ * <p>A bare repository (a working set of one, no {@code workspace.yaml})
+ * refreshes and lands the same way as a workspace: with {@code -Dpush=true}
+ * a local-origin sibling (ike-issues#992) fast-forwards its parent's
+ * target branch and pushes nothing; any other repository pushes the target
+ * branch to {@code origin}. The feature branch is deleted only after that
+ * landing is confirmed (ike-issues#1441).
+ *
  * <p>When to use: long-lived feature branches that periodically merge
  * intermediate work to the target branch. Use when you need
  * traceability of individual feature commits on the target branch.
@@ -581,6 +588,10 @@ public class FeatureFinishMergeDraftMojo extends AbstractWorkspaceMojo {
         getLog().info("");
         getLog().info("IKE Feature Finish — Merge (bare repo)");
         getLog().info("══════════════════════════════════════════════════════════════");
+        getLog().info("  Feature:  " + feature);
+        getLog().info("  Branch:   " + branchName + " → " + targetBranch);
+        if (draft) getLog().info("  Mode:     DRAFT");
+        getLog().info("");
 
         VcsOperations.catchUp(dir, getLog());
 
@@ -592,6 +603,12 @@ public class FeatureFinishMergeDraftMojo extends AbstractWorkspaceMojo {
         if (!gitStatus(dir).isEmpty()) {
             throw new MojoException("Uncommitted changes. Commit or stash first.");
         }
+
+        // Merge onto current main, not whatever main was when the branch
+        // was cut: for a local-origin sibling this takes in the parent's
+        // newer main, so the landing below is a fast-forward of the
+        // parent. Draft previews read-only (#570). ike-issues#1441.
+        FeatureFinishSupport.refreshBareTarget(dir, targetBranch, publish, getLog());
 
         if (draft) {
             getLog().info("  [draft] Would merge → " + targetBranch);
@@ -611,19 +628,17 @@ public class FeatureFinishMergeDraftMojo extends AbstractWorkspaceMojo {
         VcsOperations.mergeNoFf(dir, getLog(), branchName, bareMessage);
         FeatureFinishSupport.verifyAndFixQualifiers(dir, branchName, getLog());
 
-        // #858: push (verified) BEFORE any branch deletion; with
-        // -Dpush=false or a failed push the branch is kept.
-        List<FeatureFinishSupport.PushResult> barePush = List.of();
-        if (push) {
-            java.util.LinkedHashMap<String, File> one =
-                    new java.util.LinkedHashMap<>();
-            one.put(dir.getName(), dir);
-            barePush = FeatureFinishSupport.pushTargetsVerified(
-                    one, targetBranch, getLog());
-        }
-        boolean pushConfirmed = push
-                && barePush.stream().allMatch(
-                        FeatureFinishSupport.PushResult::pushed);
+        // #858: land (verified) BEFORE any branch deletion; with
+        // -Dpush=false or a failed landing the branch is kept. A
+        // local-origin sibling lands by fast-forwarding its parent and
+        // pushes nothing (#992) — pushing would only be refused, since
+        // the parent has the target branch checked out (#1441); any other
+        // bare repo pushes its target branch to origin. Same landing as
+        // the squash finish's bare path.
+        FinishLanding.Landing landing = push
+                ? FinishLanding.land(dir, List.of(), targetBranch, true, getLog())
+                : FinishLanding.Landing.none(dir);
+        boolean pushConfirmed = push && !landing.failed();
 
         String remoteFailReason = null;
         String bareKeptReason = null;
@@ -633,7 +648,8 @@ public class FeatureFinishMergeDraftMojo extends AbstractWorkspaceMojo {
             bareKeptReason = "-Dpush=false — the branch is only deleted "
                     + "after a confirmed push of " + targetBranch;
         } else if (push && !pushConfirmed) {
-            bareKeptReason = "push failure (see below)";
+            bareKeptReason = landing.toLocalParent()
+                    ? "landing failure (see below)" : "push failure (see below)";
         } else {
             remoteFailReason = FeatureFinishSupport.deleteBranch(
                     dir, getLog(), branchName, keepRemoteBranch);
@@ -645,10 +661,8 @@ public class FeatureFinishMergeDraftMojo extends AbstractWorkspaceMojo {
 
         VcsOperations.writeVcsState(dir, VcsState.Action.FEATURE_FINISH);
 
-        if (push && !pushConfirmed) {
-            throw new MojoException(FeatureFinishSupport.pushPhaseFailureMessage(
-                    barePush.stream().filter(r -> !r.pushed()).toList(),
-                    targetBranch));
+        if (landing.failed()) {
+            throw new MojoException(landing.failureMessage());
         }
 
         if (remoteFailReason != null) {
@@ -662,6 +676,11 @@ public class FeatureFinishMergeDraftMojo extends AbstractWorkspaceMojo {
         StringBuilder body = new StringBuilder();
         body.append("Bare repo: merged `").append(branchName).append("` → `")
                 .append(targetBranch).append("`.\n");
+        if (push && landing.toLocalParent()) {
+            body.append("\nLanded in the parent working set `")
+                    .append(landing.localParent().orElseThrow().getName())
+                    .append("` by fast-forward; nothing pushed (ike-issues#992).\n");
+        }
         if (remoteFailReason != null) {
             body.append("\n**Remote feature branch not deleted** — `")
                     .append(remoteFailReason).append("`.\n\n")

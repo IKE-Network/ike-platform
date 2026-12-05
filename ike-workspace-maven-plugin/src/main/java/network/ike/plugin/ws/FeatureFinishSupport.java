@@ -380,6 +380,43 @@ class FeatureFinishSupport {
     }
 
     /**
+     * Refresh a bare-mode repository's local target branch from its
+     * {@code origin} before a finish lands the feature on it — the
+     * single-repository counterpart of the workspace finish's
+     * {@link RefreshMainSupport#refreshOrThrowWithRoot} call, and the same
+     * call bare {@code ws:update-feature} makes.
+     *
+     * <p>For a local-origin sibling (IKE-Network/ike-issues#992) the origin
+     * is the parent checkout, so this brings in whatever the parent's
+     * target branch gained since the sibling was cut; without it the
+     * finish lands on a stale base and the parent refuses the
+     * fast-forward (IKE-Network/ike-issues#1441). A repository with no
+     * {@code origin} is skipped.
+     *
+     * @param dir          the repository root (bare mode's only member)
+     * @param targetBranch the branch the feature is finished into
+     * @param publish      {@code true} refreshes the local branch;
+     *                     {@code false} (draft) only reports what a refresh
+     *                     would do, never moving a local ref (#570)
+     * @param log          Maven logger
+     * @throws MojoException on a refresh that would conflict (publish)
+     */
+    static void refreshBareTarget(File dir, String targetBranch,
+                                  boolean publish, Log log)
+            throws MojoException {
+        // The repo's parent folder as root, so new File(root, name)
+        // resolves back to the repo (as in bare ws:update-feature).
+        Path repo = dir.toPath().toAbsolutePath().normalize();
+        File root = repo.getParent().toFile();
+        List<String> self = List.of(repo.getFileName().toString());
+        if (publish) {
+            RefreshMainSupport.refreshOrThrow(root, self, targetBranch, log);
+        } else {
+            RefreshMainSupport.previewRefresh(root, self, targetBranch, log);
+        }
+    }
+
+    /**
      * Strip branch-qualified version in bare mode.
      */
     static String stripBranchVersionBare(File dir, String branchName, Log log)

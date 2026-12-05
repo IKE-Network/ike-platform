@@ -63,13 +63,14 @@ When a module has `src/docs/asciidoc/` (or `src/site/asciidoc/`), the AsciiDoc p
 - Optional PDF rendering via Prawn or FOP backends.
 - Kroki diagram rendering for PlantUML, Graphviz, etc.
 - Site integration so authored `.adoc` files render as part of `mvn site` alongside the auto-generated maven-site-plugin pages.
+- Semantic line breaks: `slb:reformat` runs over `src/docs/asciidoc/` before anything renders (IKE-Network/ike-issues#1439). By default it reports the passages of prose that are not in the one form, and writes nothing. A repository whose documents have been put in the form sets `slb.dryRun` to `false` where they live, and its build then puts any passage that is not in the form into it, and carries on. `-Dslb.skip=true` skips it.
 
 ### [#upstream-ike-plugins](#upstream-ike-plugins)Upstream IKE plugins
 
 Two upstream plugins are declared in `<pluginManagement>` for inheriting projects to invoke as needed:
 
 - `network.ike.tooling:ike-maven-plugin` at `284` — `ike:*` goals (`release-draft`, `release-publish`, `inject-breadcrumb`, etc.).
-- `network.ike.docs:ike-doc-maven-plugin` at `148` — `idoc:*` render goals (AsciiDoc, multi-renderer PDF wrappers, etc.).
+- `network.ike.docs:ike-doc-maven-plugin` at `149` — `idoc:*` render goals (AsciiDoc, multi-renderer PDF wrappers, etc.).
 
 Both are **regular plugins** — no `<extensions>true</extensions>`, no custom packaging contributed to the build extension realm. Their `<version>` interpolates from `${…​}` properties like any other managed plugin, and ordinary version-property tooling (`ws:align-publish`, `versions:set-property`) maintains them across releases.
 

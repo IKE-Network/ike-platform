@@ -1,6 +1,6 @@
 ---
-date_published: 2026-12-04
-date_modified: 2026-12-04
+date_published: 2026-12-05
+date_modified: 2026-12-05
 canonical_url: https://ike.network/ike-platform/workspace-getting-started.html
 ---
 

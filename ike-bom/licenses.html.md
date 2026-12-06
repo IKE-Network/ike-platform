@@ -1,12 +1,12 @@
 ---
-date_published: 2026-12-04
-date_modified: 2026-12-04
+date_published: 2026-12-05
+date_modified: 2026-12-05
 canonical_url: https://ike.network/ike-platform/ike-bom/licenses.html
 ---
 
 # Licenses (SPDX)
 
-Licenses for declared dependencies of `ike-bom` 234, grouped by SPDX expression. Rendered from `[bom.json](bom.json)` (CycloneDX) at `pre-site` phase by `ike:render-spdx-licenses` (ike-issues#335).
+Licenses for declared dependencies of `ike-bom` 235, grouped by SPDX expression. Rendered from `[bom.json](bom.json)` (CycloneDX) at `pre-site` phase by `ike:render-spdx-licenses` (ike-issues#335).
 
 ## [#summary](#summary)Summary
 

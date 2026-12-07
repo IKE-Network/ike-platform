@@ -1,6 +1,6 @@
 ---
-date_published: 2026-12-05
-date_modified: 2026-12-05
+date_published: 2026-12-06
+date_modified: 2026-12-06
 canonical_url: https://ike.network/ike-platform/ike-bom/dependency-info.html
 ---
 
@@ -12,7 +12,7 @@ canonical_url: https://ike.network/ike-platform/ike-bom/dependency-info.html
 <dependency>
   <groupId>network.ike.platform</groupId>
   <artifactId>ike-bom</artifactId>
-  <version>235</version>
+  <version>236</version>
   <type>pom</type>
 </dependency>
 ```
@@ -20,7 +20,7 @@ canonical_url: https://ike.network/ike-platform/ike-bom/dependency-info.html
 ## Apache Ivy
 
 ```
-<dependency org="network.ike.platform" name="ike-bom" rev="235">
+<dependency org="network.ike.platform" name="ike-bom" rev="236">
   <artifact name="ike-bom" type="pom" />
 </dependency>
 ```
@@ -29,24 +29,24 @@ canonical_url: https://ike.network/ike-platform/ike-bom/dependency-info.html
 
 ```
 @Grapes(
-@Grab(group='network.ike.platform', module='ike-bom', version='235')
+@Grab(group='network.ike.platform', module='ike-bom', version='236')
 )
 ```
 
 ## Gradle/Grails
 
 ```
-implementation 'network.ike.platform:ike-bom:235'
+implementation 'network.ike.platform:ike-bom:236'
 ```
 
 ## Scala SBT
 
 ```
-libraryDependencies += "network.ike.platform" % "ike-bom" % "235"
+libraryDependencies += "network.ike.platform" % "ike-bom" % "236"
 ```
 
 ## Leiningen
 
 ```
-[network.ike.platform/ike-bom "235"]
+[network.ike.platform/ike-bom "236"]
 ```

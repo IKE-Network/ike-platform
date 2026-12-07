@@ -1,6 +1,6 @@
 ---
-date_published: 2026-12-05
-date_modified: 2026-12-05
+date_published: 2026-12-06
+date_modified: 2026-12-06
 canonical_url: https://ike.network/ike-platform/ike-bom/summary.html
 ---
 
@@ -27,5 +27,5 @@ canonical_url: https://ike.network/ike-platform/ike-bom/summary.html
 | --- | --- |
 | GroupId | network.ike.platform |
 | ArtifactId | ike-bom |
-| Version | 235 |
+| Version | 236 |
 | Type | pom |

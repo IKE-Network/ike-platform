@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -794,6 +795,102 @@ class FeatureFinishIntegrationTest {
         // Preview-only: lib-a stays on the feature branch.
         assertThat(execCapture(libA, "git", "rev-parse", "--abbrev-ref", "HEAD"))
                 .isEqualTo(BRANCH_NAME);
+    }
+
+    @Test
+    void squash_draft_pomContentIsNotVersionOnly() throws Exception {
+        // #990: every member below changes only pom.xml, but only lib-a's
+        // change is the branch qualifier merge-prep strips. The draft once
+        // called all three version-only because no other file changed.
+        Path libA = tempDir.resolve("lib-a");
+        exec(libA, "git", "rm", "feature-work.txt");
+        exec(libA, "git", "commit", "-m", "feature: revert feature work");
+
+        // lib-b gains a real property, as komet-desktop gained a property
+        // and an artifactItem when ike-komet-wsr꞉listing-colours finished.
+        Path libB = tempDir.resolve("lib-b");
+        exec(libB, "git", "rm", "feature-work.txt");
+        Path libBPom = libB.resolve("pom.xml");
+        Files.writeString(libBPom, Files.readString(libBPom, StandardCharsets.UTF_8)
+                .replace("</project>", """
+                            <properties>
+                                <listing.colours>true</listing.colours>
+                            </properties>
+                        </project>"""), StandardCharsets.UTF_8);
+        exec(libB, "git", "add", "pom.xml");
+        exec(libB, "git", "commit", "-m", "feature: add a property");
+
+        // app-c loses its dependency's version pin, as tinkar-core did on
+        // 2026-11-16: one removed line, no qualifier involved.
+        Path appC = tempDir.resolve("app-c");
+        exec(appC, "git", "rm", "feature-work.txt");
+        Path appCPom = appC.resolve("pom.xml");
+        String appCContent = Files.readString(appCPom, StandardCharsets.UTF_8);
+        String unpinned = appCContent.replace(
+                "            <version>1.0.0-SNAPSHOT</version>\n", "");
+        assertThat(unpinned).as("fixture: app-c's dependency carries a pin")
+                .isNotEqualTo(appCContent);
+        Files.writeString(appCPom, unpinned, StandardCharsets.UTF_8);
+        exec(appC, "git", "add", "pom.xml");
+        exec(appC, "git", "commit", "-m", "build: remove intra-reactor version pins");
+
+        FeatureFinishSquashDraftMojo draft = TestLog.createMojo(
+                FeatureFinishSquashDraftMojo.class);
+        draft.manifest = helper.workspaceYaml().toFile();
+        draft.feature = FEATURE_NAME;
+        draft.targetBranch = "main";
+        draft.publish = false;
+        draft.execute();
+
+        String draftReport = readReport("feature-finish-squash-draft");
+        assertThat(reportRow(draftReport, "lib-a"))
+                .as("a qualifier-only POM change is version-only")
+                .contains("version-only — no commit expected");
+        assertThat(reportRow(draftReport, "lib-b"))
+                .as("an added property is content, not version-only")
+                .contains("would squash-merge")
+                .doesNotContain("version-only");
+        assertThat(reportRow(draftReport, "app-c"))
+                .as("a removed version pin is content, not version-only")
+                .contains("would squash-merge")
+                .doesNotContain("version-only");
+
+        // The prediction agrees with what publish then does.
+        FeatureFinishSquashDraftMojo publish = TestLog.createMojo(
+                FeatureFinishSquashDraftMojo.class);
+        publish.manifest = helper.workspaceYaml().toFile();
+        publish.feature = FEATURE_NAME;
+        publish.targetBranch = "main";
+        publish.publish = true;
+        publish.execute();
+
+        String publishReport = readReport("feature-finish-squash-publish");
+        assertThat(reportRow(publishReport, "lib-a"))
+                .contains("version-only — no commit");
+        assertThat(reportRow(publishReport, "lib-b"))
+                .contains("squash-merged")
+                .doesNotContain("version-only");
+        assertThat(reportRow(publishReport, "app-c"))
+                .contains("squash-merged")
+                .doesNotContain("version-only");
+        assertThat(Files.readString(libBPom, StandardCharsets.UTF_8))
+                .as("lib-b's property landed on main")
+                .contains("<listing.colours>true</listing.colours>")
+                .doesNotContain(FEATURE_NAME);
+    }
+
+    /**
+     * The report table row for {@code member}: the Markdown line whose
+     * first cell names it.
+     */
+    private static String reportRow(String report, String member) {
+        Pattern firstCell = Pattern.compile(
+                "^\\|\\s*`?" + Pattern.quote(member) + "`?\\s*\\|.*");
+        return report.lines()
+                .filter(line -> firstCell.matcher(line).matches())
+                .findFirst()
+                .orElseThrow(() -> new AssertionError(
+                        "No report row for " + member + " in:\n" + report));
     }
 
     private String readReport(String goalStem) throws Exception {

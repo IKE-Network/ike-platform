@@ -1226,6 +1226,62 @@ class FeatureFinishSupport {
         return contaminated;
     }
 
+    /**
+     * Predict, without touching the tree, whether squash-merging
+     * {@code branchName} would leave nothing to commit: whether the
+     * branch differs from its merge base with {@code baseRef} only by the
+     * branch qualifier that merge-prep strips before the merge
+     * (IKE-Network/ike-issues#990).
+     *
+     * <p>Every file the branch changed must be a {@code pom.xml}, and
+     * each of those POMs, with {@code -<qualifier>-SNAPSHOT} turned back
+     * into {@code -SNAPSHOT} as {@link #stripQualifier} does, must read
+     * exactly as it did at the merge base. Any other POM change (an added
+     * property or dependency, a removed version pin, a POM added or
+     * deleted) is content the squash commits. An empty diff is
+     * version-only too.
+     *
+     * <p>This is the draft's prediction only. The publish path decides by
+     * whether the squash left staged changes.
+     *
+     * @param dir        the subproject's repository
+     * @param baseRef    the ref the feature is assessed against (normally
+     *                   {@code origin/<target>}, see
+     *                   {@link RefreshMainSupport#assessmentRef})
+     * @param branchName the feature branch
+     * @return {@code true} when only the branch qualifier would change
+     */
+    static boolean predictVersionOnly(File dir, String baseRef,
+                                      String branchName) {
+        List<String> changed = VcsOperations.changedFiles(dir, baseRef, branchName);
+        if (changed.isEmpty()) return true;
+        boolean pomsOnly = changed.stream().allMatch(
+                p -> p.equals("pom.xml") || p.endsWith("/pom.xml"));
+        if (!pomsOnly) return false;
+
+        String qualifier = qualifierFromBranch(branchName);
+        try {
+            String mergeBase = ReleaseSupport.execCapture(dir,
+                    "git", "merge-base", baseRef, branchName);
+            for (String path : changed) {
+                String before = ReleaseSupport.execCapture(dir,
+                        "git", "show", mergeBase + ":" + path);
+                String after = ReleaseSupport.execCapture(dir,
+                        "git", "show", branchName + ":" + path);
+                if (!before.equals(stripQualifier(after, qualifier))) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (MojoException e) {
+            // A POM added or deleted on the branch has no blob at one
+            // end, and that is content. Any other failure to read leaves
+            // the question open; say "content", the label that promises
+            // nothing publish might not do.
+            return false;
+        }
+    }
+
     // ── Internal helpers ─────────────────────────────────────────
 
     private static String readCurrentVersion(File dir, Log log) {

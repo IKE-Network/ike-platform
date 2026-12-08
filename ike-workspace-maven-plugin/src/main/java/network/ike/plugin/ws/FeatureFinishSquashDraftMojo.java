@@ -300,20 +300,20 @@ public class FeatureFinishSquashDraftMojo extends AbstractWorkspaceMojo {
         if (draft) {
             for (String name : eligible) {
                 File dir = new File(root, name);
-                // Predict the version-only no-op (read-only): a feature
-                // branch that changes only pom.xml carries just the
-                // version bump, which publish strips before merging —
-                // leaving nothing to commit. The publish path remains
-                // authoritative. Empty diff → also a no-op.
+                // Predict the version-only no-op (read-only): publish
+                // strips the branch qualifier before merging, so a branch
+                // whose POMs differ from the merge base only by that
+                // qualifier leaves nothing to commit. A POM-only branch
+                // with real content (a property, a dependency, a removed
+                // version pin) is not version-only (#990). The publish
+                // path remains authoritative. Empty diff → also a no-op.
                 // #857: assess against origin/<target> (fetched by the
                 // preview above) rather than possibly-stale local main —
                 // the draft must never classify from a base the real
                 // mainline has moved past.
-                List<String> changed = VcsOperations.changedFiles(
+                boolean versionOnly = FeatureFinishSupport.predictVersionOnly(
                         dir, RefreshMainSupport.assessmentRef(dir, targetBranch),
                         branchName);
-                boolean versionOnly = changed.stream().allMatch(
-                        p -> p.equals("pom.xml") || p.endsWith("/pom.xml"));
                 squashKind.put(name, versionOnly
                         ? SquashKind.VERSION_ONLY_NOOP
                         : SquashKind.CONTENT_SQUASHED);

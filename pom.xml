@@ -218,16 +218,15 @@
         <record-builder-core.version>34</record-builder-core.version>
 
         <!-- ── AsciiDoc Toolchain Versions ────────────────────────────── -->
+        <!-- The documentation build takes AsciidoctorJ from ike-docs: the
+             Java implementation of AsciidoctorJ 4, with no JRuby
+             (IKE-Network/ike-issues#1421). This version is the Maven
+             site's AsciiDoc parser and the plugin entry that document
+             POMs still name. -->
         <asciidoctor-maven-plugin.version>3.2.0</asciidoctor-maven-plugin.version>
-        <asciidoctorj.version>3.0.1</asciidoctorj.version>
-        <asciidoctorj-diagram.version>3.2.1</asciidoctorj-diagram.version>
-        <asciidoctorj-diagram-plantuml.version>1.2026.2</asciidoctorj-diagram-plantuml.version>
-        <asciidoctorj-diagram-ditaamini.version>1.0.3</asciidoctorj-diagram-ditaamini.version>
-        <jruby.version>10.1.2.0</jruby.version>
 
         <!-- Diagram Tool Configuration — Kroki server -->
         <kroki.server.url>https://kroki.komet.sh</kroki.server.url>
-        <asciidoctor.diagram.plantuml.format>svg</asciidoctor.diagram.plantuml.format>
 
         <!-- ── IKE Documentation Resources ────────────────────────────── -->
         <ike.doc.resources.directory>${project.build.directory}/ike-doc-resources</ike.doc.resources.directory>
@@ -600,10 +599,11 @@
 
                 <!-- ── Maven Site Plugin ──────────────────────────────────── -->
                 <!-- AsciiDoc rendering is handled by ike:asciidoc at pre-site,
-                     not by asciidoctor-converter-doxia-module.  This keeps a
-                     single JRuby instance, ensures Koncept macros and Kroki
-                     diagrams are available, and decouples AsciidoctorJ version
-                     from the Doxia module's transitive constraints. -->
+                     not by asciidoctor-converter-doxia-module.  This keeps
+                     one AsciiDoc engine for documents, ensures Koncept macros
+                     and Kroki diagrams are available, and decouples the
+                     AsciidoctorJ version from the Doxia module's transitive
+                     constraints. -->
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-site-plugin</artifactId>
@@ -904,7 +904,7 @@ Download: https://maven.apache.org/download.cgi
                                     <requireJavaVersion>
                                         <version>[21,)</version>
                                         <message>
-IKE projects require Java 21+ (JRuby 10 baseline).
+IKE projects require Java 21 or later.
   macOS:  brew install openjdk
   Ubuntu: sudo apt install openjdk-21-jdk
                                         </message>
@@ -986,93 +986,17 @@ ike-issues#380 background.
                     </configuration>
                 </plugin>
 
-                <!-- AsciiDoctor Maven Plugin. No execution of the doc-pipeline
-                     profile uses it since IKE-Network/ike-issues#1440: the
-                     conversion is idoc:asciidoc's. Kept for one release, so the
-                     document POMs that still name the plugin resolve it. -->
+                <!-- AsciiDoctor Maven Plugin. Nothing runs it: the conversion
+                     is idoc:asciidoc's since IKE-Network/ike-issues#1440, on
+                     the Java implementation of AsciidoctorJ 4 since
+                     IKE-Network/ike-issues#1421. Only its version is kept, so
+                     the document POMs that still name the plugin resolve it,
+                     and the entry goes when they stop naming it. With no
+                     execution, Maven never resolves its JRuby. -->
                 <plugin>
                     <groupId>org.asciidoctor</groupId>
                     <artifactId>asciidoctor-maven-plugin</artifactId>
                     <version>${asciidoctor-maven-plugin.version}</version>
-                    <dependencies>
-                        <dependency>
-                            <groupId>org.jruby</groupId>
-                            <artifactId>jruby</artifactId>
-                            <version>${jruby.version}</version>
-                        </dependency>
-                        <dependency>
-                            <groupId>org.asciidoctor</groupId>
-                            <artifactId>asciidoctorj</artifactId>
-                            <version>${asciidoctorj.version}</version>
-                            <exclusions>
-                                <exclusion>
-                                    <groupId>org.jruby</groupId>
-                                    <artifactId>jruby-base</artifactId>
-                                </exclusion>
-                            </exclusions>
-                        </dependency>
-                        <dependency>
-                            <groupId>org.asciidoctor</groupId>
-                            <artifactId>asciidoctorj-diagram</artifactId>
-                            <version>${asciidoctorj-diagram.version}</version>
-                        </dependency>
-                        <!-- asciidoctorj-diagram 3 no longer brings these two
-                             in. Without the PlantUML module every PlantUML
-                             block fails with "Invalid path
-                             '/plantumlpreprocessor'", Kroki or not. -->
-                        <dependency>
-                            <groupId>org.asciidoctor</groupId>
-                            <artifactId>asciidoctorj-diagram-plantuml</artifactId>
-                            <version>${asciidoctorj-diagram-plantuml.version}</version>
-                        </dependency>
-                        <dependency>
-                            <groupId>org.asciidoctor</groupId>
-                            <artifactId>asciidoctorj-diagram-ditaamini</artifactId>
-                            <version>${asciidoctorj-diagram-ditaamini.version}</version>
-                        </dependency>
-                        <!-- Koncept Java extension — auto-registered via SPI (external from ike-docs) -->
-                        <dependency>
-                            <groupId>network.ike.docs</groupId>
-                            <artifactId>koncept-asciidoc-extension</artifactId>
-                            <version>${network.ike.docs__GA__ike-docs__VERSION}</version>
-                        </dependency>
-                    </dependencies>
-                    <configuration>
-                        <sourceDirectory>${asciidoc.source.directory}</sourceDirectory>
-                        <baseDir>${asciidoc.source.directory}</baseDir>
-                        <requires>
-                            <require>asciidoctor-diagram</require>
-                        </requires>
-                        <attributes>
-                            <project-version>89</project-version>
-                            <project-name>${project.name}</project-name>
-                            <!-- {adoc} is the AsciiDoc union ike:adoc-union
-                                 writes at the reactor root, one per
-                                 repository; {topics} is its migration alias,
-                                 the legacy per-module directory while a
-                                 manifest-less zip was unpacked with
-                                 -Dike.adoc.legacy=true. Both properties are
-                                 set by the goal (IKE-Network/ike-issues#1343).
-                                 {generated} stays until nothing uses it. -->
-                            <adoc>${adoc}</adoc>
-                            <topics>${topics}</topics>
-                            <generated>${asciidoc.generated.directory}</generated>
-                            <resources>${project.basedir}/src/docs/resources</resources>
-                            <docinfodir>${ike.shared.asciidoc.directory}</docinfodir>
-                            <source-highlighter>coderay</source-highlighter>
-                            <coderay-linenums-mode>table</coderay-linenums-mode>
-                            <icons>font</icons>
-                            <sectanchors>true</sectanchors>
-                            <idprefix />
-                            <idseparator>-</idseparator>
-                            <docinfo>shared</docinfo>
-                            <diagram-server-url>${kroki.server.url}</diagram-server-url>
-                            <diagram-server-type>kroki_io</diagram-server-type>
-                            <diagram-format>svg</diagram-format>
-                            <diagram-svg-type>inline</diagram-svg-type>
-                            <allow-uri-read>true</allow-uri-read>
-                        </attributes>
-                    </configuration>
                 </plugin>
 
                 <!-- ── JaCoCo Code Coverage ─────────────────────────────── -->

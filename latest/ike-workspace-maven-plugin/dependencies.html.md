@@ -1,12 +1,12 @@
 ---
-date_published: 2026-12-06
-date_modified: 2026-12-06
+date_published: 2026-12-07
+date_modified: 2026-12-07
 canonical_url: https://ike.network/ike-platform/ike-workspace-maven-plugin/dependencies.html
 ---
 
 # Dependencies (SBOM)
 
-Full transitive dependency graph for `ike-workspace-maven-plugin` 236, generated from [bom.json](bom.json) (CycloneDX 1.6) at build time. Same SBOM source as the SPDX-grouped [licenses.html](licenses.html) and the curated [built-with.html](built-with.html) — three views of the same data.
+Full transitive dependency graph for `ike-workspace-maven-plugin` 237, generated from [bom.json](bom.json) (CycloneDX 1.6) at build time. Same SBOM source as the SPDX-grouped [licenses.html](licenses.html) and the curated [built-with.html](built-with.html) — three views of the same data.
 
 ## [#summary](#summary)Summary
 
@@ -40,11 +40,11 @@ Sorted by group, artifact, version. Click [bom.json](bom.json) for the raw machi
 | `network.ike` | `ike-base-parent` | `16` | `Apache-2.0` | library |
 | `network.ike` | `ike-java-support` | `11` | `Apache-2.0` | library |
 | `network.ike` | `ike-lease-core` | `7` | `Apache-2.0` | library |
-| `network.ike.tooling` | `ike-build-standards` | `285` | `Apache-2.0` | library |
-| `network.ike.tooling` | `ike-build-standards` | `285` | `Apache-2.0` | library |
-| `network.ike.tooling` | `ike-build-standards` | `285` | `Apache-2.0` | library |
-| `network.ike.tooling` | `ike-maven-plugin-support` | `285` | `Apache-2.0` | library |
-| `network.ike.tooling` | `ike-workspace-model` | `285` | `Apache-2.0` | library |
+| `network.ike.tooling` | `ike-build-standards` | `286` | `Apache-2.0` | library |
+| `network.ike.tooling` | `ike-build-standards` | `286` | `Apache-2.0` | library |
+| `network.ike.tooling` | `ike-build-standards` | `286` | `Apache-2.0` | library |
+| `network.ike.tooling` | `ike-maven-plugin-support` | `286` | `Apache-2.0` | library |
+| `network.ike.tooling` | `ike-workspace-model` | `286` | `Apache-2.0` | library |
 | `org.antlr` | `antlr4-runtime` | `4.13.2` | `BSD-3-Clause` | library |
 | `org.apache.commons` | `commons-lang3` | `3.20.0` | `Apache-2.0` | library |
 | `org.apache.commons` | `commons-text` | `1.15.0` | `Apache-2.0` | library |
@@ -81,7 +81,7 @@ Sorted by group, artifact, version. Click [bom.json](bom.json) for the raw machi
 
 - [Software Bill of Materials (CycloneDX, JSON)](bom.json) — raw machine-readable form. Includes purls, hashes, and dependency-graph edges that this page summarizes.
 - [bom.xml](bom.xml) — same content in XML.
-- As a Maven artifact: pull `ike-workspace-maven-plugin:​236` with `<classifier>cyclonedx</classifier><type>json</type>` from Nexus / Maven Central.
+- As a Maven artifact: pull `ike-workspace-maven-plugin:​237` with `<classifier>cyclonedx</classifier><type>json</type>` from Nexus / Maven Central.
 
 ## [#see-also](#see-also)See also
 

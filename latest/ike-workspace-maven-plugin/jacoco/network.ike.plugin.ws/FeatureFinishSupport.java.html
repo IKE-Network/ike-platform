@@ -1226,15 +1226,71 @@ class FeatureFinishSupport {
 <span class="nc" id="L1226">        return contaminated;</span>
     }
 
+    /**
+     * Predict, without touching the tree, whether squash-merging
+     * {@code branchName} would leave nothing to commit: whether the
+     * branch differs from its merge base with {@code baseRef} only by the
+     * branch qualifier that merge-prep strips before the merge
+     * (IKE-Network/ike-issues#990).
+     *
+     * &lt;p&gt;Every file the branch changed must be a {@code pom.xml}, and
+     * each of those POMs, with {@code -&lt;qualifier&gt;-SNAPSHOT} turned back
+     * into {@code -SNAPSHOT} as {@link #stripQualifier} does, must read
+     * exactly as it did at the merge base. Any other POM change (an added
+     * property or dependency, a removed version pin, a POM added or
+     * deleted) is content the squash commits. An empty diff is
+     * version-only too.
+     *
+     * &lt;p&gt;This is the draft's prediction only. The publish path decides by
+     * whether the squash left staged changes.
+     *
+     * @param dir        the subproject's repository
+     * @param baseRef    the ref the feature is assessed against (normally
+     *                   {@code origin/&lt;target&gt;}, see
+     *                   {@link RefreshMainSupport#assessmentRef})
+     * @param branchName the feature branch
+     * @return {@code true} when only the branch qualifier would change
+     */
+    static boolean predictVersionOnly(File dir, String baseRef,
+                                      String branchName) {
+<span class="fc" id="L1256">        List&lt;String&gt; changed = VcsOperations.changedFiles(dir, baseRef, branchName);</span>
+<span class="pc bpc" id="L1257" title="1 of 2 branches missed.">        if (changed.isEmpty()) return true;</span>
+<span class="fc" id="L1258">        boolean pomsOnly = changed.stream().allMatch(</span>
+<span class="pc bpc" id="L1259" title="1 of 4 branches missed.">                p -&gt; p.equals(&quot;pom.xml&quot;) || p.endsWith(&quot;/pom.xml&quot;));</span>
+<span class="fc bfc" id="L1260" title="All 2 branches covered.">        if (!pomsOnly) return false;</span>
+
+<span class="fc" id="L1262">        String qualifier = qualifierFromBranch(branchName);</span>
+        try {
+<span class="fc" id="L1264">            String mergeBase = ReleaseSupport.execCapture(dir,</span>
+                    &quot;git&quot;, &quot;merge-base&quot;, baseRef, branchName);
+<span class="fc bfc" id="L1266" title="All 2 branches covered.">            for (String path : changed) {</span>
+<span class="fc" id="L1267">                String before = ReleaseSupport.execCapture(dir,</span>
+                        &quot;git&quot;, &quot;show&quot;, mergeBase + &quot;:&quot; + path);
+<span class="fc" id="L1269">                String after = ReleaseSupport.execCapture(dir,</span>
+                        &quot;git&quot;, &quot;show&quot;, branchName + &quot;:&quot; + path);
+<span class="fc bfc" id="L1271" title="All 2 branches covered.">                if (!before.equals(stripQualifier(after, qualifier))) {</span>
+<span class="fc" id="L1272">                    return false;</span>
+                }
+<span class="fc" id="L1274">            }</span>
+<span class="fc" id="L1275">            return true;</span>
+<span class="nc" id="L1276">        } catch (MojoException e) {</span>
+            // A POM added or deleted on the branch has no blob at one
+            // end, and that is content. Any other failure to read leaves
+            // the question open; say &quot;content&quot;, the label that promises
+            // nothing publish might not do.
+<span class="nc" id="L1281">            return false;</span>
+        }
+    }
+
     // ── Internal helpers ─────────────────────────────────────────
 
     private static String readCurrentVersion(File dir, Log log) {
         try {
-<span class="fc" id="L1233">            return ReleaseSupport.readPomVersion(new File(dir, &quot;pom.xml&quot;));</span>
-<span class="nc" id="L1234">        } catch (MojoException e) {</span>
-<span class="nc" id="L1235">            log.warn(&quot;    Could not read version from &quot; + dir.getName()</span>
-<span class="nc" id="L1236">                    + &quot;/pom.xml: &quot; + e.getMessage());</span>
-<span class="nc" id="L1237">            return null;</span>
+<span class="fc" id="L1289">            return ReleaseSupport.readPomVersion(new File(dir, &quot;pom.xml&quot;));</span>
+<span class="nc" id="L1290">        } catch (MojoException e) {</span>
+<span class="nc" id="L1291">            log.warn(&quot;    Could not read version from &quot; + dir.getName()</span>
+<span class="nc" id="L1292">                    + &quot;/pom.xml: &quot; + e.getMessage());</span>
+<span class="nc" id="L1293">            return null;</span>
         }
     }
 
@@ -1254,7 +1310,7 @@ class FeatureFinishSupport {
      * @return the qualifier as it appears in version strings
      */
     private static String qualifierFromBranch(String branchName) {
-<span class="fc" id="L1257">        return VersionSupport.safeBranchName(branchName);</span>
+<span class="fc" id="L1313">        return VersionSupport.safeBranchName(branchName);</span>
     }
 
     /**
@@ -1267,9 +1323,9 @@ class FeatureFinishSupport {
      * @return true if the version is a SNAPSHOT containing the qualifier
      */
     private static boolean containsBranchQualifier(String version, String qualifier) {
-<span class="pc bpc" id="L1270" title="1 of 2 branches missed.">        return version != null</span>
-<span class="fc bfc" id="L1271" title="All 2 branches covered.">                &amp;&amp; version.endsWith(&quot;-SNAPSHOT&quot;)</span>
-<span class="fc bfc" id="L1272" title="All 2 branches covered.">                &amp;&amp; version.contains(&quot;-&quot; + qualifier + &quot;-&quot;);</span>
+<span class="fc bfc" id="L1326" title="All 2 branches covered.">        return version != null</span>
+<span class="fc bfc" id="L1327" title="All 2 branches covered.">                &amp;&amp; version.endsWith(&quot;-SNAPSHOT&quot;)</span>
+<span class="fc bfc" id="L1328" title="All 2 branches covered.">                &amp;&amp; version.contains(&quot;-&quot; + qualifier + &quot;-&quot;);</span>
     }
 
     /**
@@ -1280,7 +1336,7 @@ class FeatureFinishSupport {
      * @return base SNAPSHOT version
      */
     private static String stripQualifier(String version, String qualifier) {
-<span class="fc" id="L1283">        return version.replace(&quot;-&quot; + qualifier + &quot;-SNAPSHOT&quot;, &quot;-SNAPSHOT&quot;);</span>
+<span class="fc" id="L1339">        return version.replace(&quot;-&quot; + qualifier + &quot;-SNAPSHOT&quot;, &quot;-SNAPSHOT&quot;);</span>
     }
 
     /**
@@ -1309,88 +1365,88 @@ class FeatureFinishSupport {
                                                          String qualifier,
                                                          Log log)
             throws MojoException {
-<span class="pc bpc" id="L1312" title="1 of 2 branches missed.">        if (qualifier == null) return;</span>
+<span class="pc bpc" id="L1368" title="1 of 2 branches missed.">        if (qualifier == null) return;</span>
 
-<span class="fc" id="L1314">        List&lt;File&gt; allPoms = ReleaseSupport.findPomFiles(dir);</span>
+<span class="fc" id="L1370">        List&lt;File&gt; allPoms = ReleaseSupport.findPomFiles(dir);</span>
 
-<span class="fc bfc" id="L1316" title="All 2 branches covered.">        for (File pom : allPoms) {</span>
+<span class="fc bfc" id="L1372" title="All 2 branches covered.">        for (File pom : allPoms) {</span>
             try {
-<span class="fc" id="L1318">                PomModel model = PomModel.parse(pom.toPath());</span>
-<span class="fc" id="L1319">                String content = model.content();</span>
-<span class="fc" id="L1320">                String updated = content;</span>
+<span class="fc" id="L1374">                PomModel model = PomModel.parse(pom.toPath());</span>
+<span class="fc" id="L1375">                String content = model.content();</span>
+<span class="fc" id="L1376">                String updated = content;</span>
 
                 // Strip qualified properties
-<span class="fc bfc" id="L1323" title="All 2 branches covered.">                for (Map.Entry&lt;String, String&gt; entry : model.properties().entrySet()) {</span>
-<span class="fc" id="L1324">                    String value = entry.getValue();</span>
-<span class="fc bfc" id="L1325" title="All 2 branches covered.">                    if (containsBranchQualifier(value, qualifier)) {</span>
-<span class="fc" id="L1326">                        String base = stripQualifier(value, qualifier);</span>
-<span class="fc" id="L1327">                        updated = PomModel.updateProperty(</span>
-<span class="fc" id="L1328">                                updated, entry.getKey(), base);</span>
-<span class="fc" id="L1329">                        log.debug(&quot;    property &quot; + entry.getKey()</span>
+<span class="fc bfc" id="L1379" title="All 2 branches covered.">                for (Map.Entry&lt;String, String&gt; entry : model.properties().entrySet()) {</span>
+<span class="fc" id="L1380">                    String value = entry.getValue();</span>
+<span class="fc bfc" id="L1381" title="All 2 branches covered.">                    if (containsBranchQualifier(value, qualifier)) {</span>
+<span class="fc" id="L1382">                        String base = stripQualifier(value, qualifier);</span>
+<span class="fc" id="L1383">                        updated = PomModel.updateProperty(</span>
+<span class="fc" id="L1384">                                updated, entry.getKey(), base);</span>
+<span class="fc" id="L1385">                        log.debug(&quot;    property &quot; + entry.getKey()</span>
                                 + &quot;: &quot; + value + &quot; → &quot; + base
-<span class="fc" id="L1331">                                + &quot; in &quot; + pom.getName());</span>
+<span class="fc" id="L1387">                                + &quot; in &quot; + pom.getName());</span>
                     }
-<span class="fc" id="L1333">                }</span>
+<span class="fc" id="L1389">                }</span>
 
                 // Strip qualified dependencies (including BOM imports)
-<span class="fc bfc" id="L1336" title="All 2 branches covered.">                for (Dependency dep : model.allDependencies()) {</span>
-<span class="fc" id="L1337">                    String version = dep.getVersion();</span>
-<span class="fc bfc" id="L1338" title="All 2 branches covered.">                    if (containsBranchQualifier(version, qualifier)) {</span>
-<span class="fc" id="L1339">                        String base = stripQualifier(version, qualifier);</span>
-<span class="fc" id="L1340">                        updated = PomModel.updateDependencyVersion(</span>
-<span class="fc" id="L1341">                                updated, dep.getGroupId(),</span>
-<span class="fc" id="L1342">                                dep.getArtifactId(), base);</span>
-<span class="fc" id="L1343">                        log.debug(&quot;    dependency &quot; + dep.getGroupId()</span>
-<span class="fc" id="L1344">                                + &quot;:&quot; + dep.getArtifactId()</span>
+<span class="fc bfc" id="L1392" title="All 2 branches covered.">                for (Dependency dep : model.allDependencies()) {</span>
+<span class="fc" id="L1393">                    String version = dep.getVersion();</span>
+<span class="fc bfc" id="L1394" title="All 2 branches covered.">                    if (containsBranchQualifier(version, qualifier)) {</span>
+<span class="fc" id="L1395">                        String base = stripQualifier(version, qualifier);</span>
+<span class="fc" id="L1396">                        updated = PomModel.updateDependencyVersion(</span>
+<span class="fc" id="L1397">                                updated, dep.getGroupId(),</span>
+<span class="fc" id="L1398">                                dep.getArtifactId(), base);</span>
+<span class="fc" id="L1399">                        log.debug(&quot;    dependency &quot; + dep.getGroupId()</span>
+<span class="fc" id="L1400">                                + &quot;:&quot; + dep.getArtifactId()</span>
                                 + &quot;: &quot; + version + &quot; → &quot; + base
-<span class="fc" id="L1346">                                + &quot; in &quot; + pom.getName());</span>
+<span class="fc" id="L1402">                                + &quot; in &quot; + pom.getName());</span>
                     }
-<span class="fc" id="L1348">                }</span>
+<span class="fc" id="L1404">                }</span>
 
                 // Strip qualified parent version (#241: match full GA)
-<span class="fc" id="L1351">                Parent parent = model.parent();</span>
-<span class="fc bfc" id="L1352" title="All 2 branches covered.">                if (parent != null</span>
-<span class="pc bpc" id="L1353" title="1 of 2 branches missed.">                        &amp;&amp; containsBranchQualifier(parent.getVersion(), qualifier)) {</span>
-<span class="nc" id="L1354">                    String base = stripQualifier(parent.getVersion(), qualifier);</span>
-<span class="nc" id="L1355">                    updated = PomModel.updateParentVersion(</span>
-<span class="nc" id="L1356">                            updated, parent.getGroupId(),</span>
-<span class="nc" id="L1357">                            parent.getArtifactId(), base);</span>
-<span class="nc" id="L1358">                    log.debug(&quot;    parent &quot; + parent.getGroupId() + &quot;:&quot;</span>
-<span class="nc" id="L1359">                            + parent.getArtifactId()</span>
-<span class="nc" id="L1360">                            + &quot;: &quot; + parent.getVersion() + &quot; → &quot; + base</span>
-<span class="nc" id="L1361">                            + &quot; in &quot; + pom.getName());</span>
+<span class="fc" id="L1407">                Parent parent = model.parent();</span>
+<span class="fc bfc" id="L1408" title="All 2 branches covered.">                if (parent != null</span>
+<span class="pc bpc" id="L1409" title="1 of 2 branches missed.">                        &amp;&amp; containsBranchQualifier(parent.getVersion(), qualifier)) {</span>
+<span class="nc" id="L1410">                    String base = stripQualifier(parent.getVersion(), qualifier);</span>
+<span class="nc" id="L1411">                    updated = PomModel.updateParentVersion(</span>
+<span class="nc" id="L1412">                            updated, parent.getGroupId(),</span>
+<span class="nc" id="L1413">                            parent.getArtifactId(), base);</span>
+<span class="nc" id="L1414">                    log.debug(&quot;    parent &quot; + parent.getGroupId() + &quot;:&quot;</span>
+<span class="nc" id="L1415">                            + parent.getArtifactId()</span>
+<span class="nc" id="L1416">                            + &quot;: &quot; + parent.getVersion() + &quot; → &quot; + base</span>
+<span class="nc" id="L1417">                            + &quot; in &quot; + pom.getName());</span>
                 }
 
-<span class="fc bfc" id="L1364" title="All 2 branches covered.">                if (!updated.equals(content)) {</span>
-<span class="fc" id="L1365">                    Files.writeString(pom.toPath(), updated, StandardCharsets.UTF_8);</span>
+<span class="fc bfc" id="L1420" title="All 2 branches covered.">                if (!updated.equals(content)) {</span>
+<span class="fc" id="L1421">                    Files.writeString(pom.toPath(), updated, StandardCharsets.UTF_8);</span>
                 }
-<span class="nc" id="L1367">            } catch (IOException e) {</span>
-<span class="nc" id="L1368">                log.warn(&quot;    Could not strip versions in &quot; + pom + &quot;: &quot;</span>
-<span class="nc" id="L1369">                        + e.getMessage());</span>
-<span class="fc" id="L1370">            }</span>
-<span class="fc" id="L1371">        }</span>
-<span class="fc" id="L1372">    }</span>
+<span class="nc" id="L1423">            } catch (IOException e) {</span>
+<span class="nc" id="L1424">                log.warn(&quot;    Could not strip versions in &quot; + pom + &quot;: &quot;</span>
+<span class="nc" id="L1425">                        + e.getMessage());</span>
+<span class="fc" id="L1426">            }</span>
+<span class="fc" id="L1427">        }</span>
+<span class="fc" id="L1428">    }</span>
 
     static void setAllVersions(File dir, String oldVersion, String newVersion,
                                  Log log) throws MojoException {
-<span class="fc" id="L1376">        File pom = new File(dir, &quot;pom.xml&quot;);</span>
-<span class="fc" id="L1377">        ReleaseSupport.setPomVersion(pom, oldVersion, newVersion);</span>
+<span class="fc" id="L1432">        File pom = new File(dir, &quot;pom.xml&quot;);</span>
+<span class="fc" id="L1433">        ReleaseSupport.setPomVersion(pom, oldVersion, newVersion);</span>
 
-<span class="fc" id="L1379">        List&lt;File&gt; allPoms = ReleaseSupport.findPomFiles(dir);</span>
-<span class="fc bfc" id="L1380" title="All 2 branches covered.">        for (File subPom : allPoms) {</span>
-<span class="fc bfc" id="L1381" title="All 2 branches covered.">            if (subPom.equals(pom)) continue;</span>
+<span class="fc" id="L1435">        List&lt;File&gt; allPoms = ReleaseSupport.findPomFiles(dir);</span>
+<span class="fc bfc" id="L1436" title="All 2 branches covered.">        for (File subPom : allPoms) {</span>
+<span class="fc bfc" id="L1437" title="All 2 branches covered.">            if (subPom.equals(pom)) continue;</span>
             try {
-<span class="fc" id="L1383">                String content = Files.readString(subPom.toPath(), StandardCharsets.UTF_8);</span>
-<span class="pc bpc" id="L1384" title="1 of 2 branches missed.">                if (content.contains(&quot;&lt;version&gt;&quot; + oldVersion + &quot;&lt;/version&gt;&quot;)) {</span>
-<span class="fc" id="L1385">                    String updated = content.replace(</span>
+<span class="fc" id="L1439">                String content = Files.readString(subPom.toPath(), StandardCharsets.UTF_8);</span>
+<span class="pc bpc" id="L1440" title="1 of 2 branches missed.">                if (content.contains(&quot;&lt;version&gt;&quot; + oldVersion + &quot;&lt;/version&gt;&quot;)) {</span>
+<span class="fc" id="L1441">                    String updated = content.replace(</span>
                             &quot;&lt;version&gt;&quot; + oldVersion + &quot;&lt;/version&gt;&quot;,
                             &quot;&lt;version&gt;&quot; + newVersion + &quot;&lt;/version&gt;&quot;);
-<span class="fc" id="L1388">                    Files.writeString(subPom.toPath(), updated, StandardCharsets.UTF_8);</span>
+<span class="fc" id="L1444">                    Files.writeString(subPom.toPath(), updated, StandardCharsets.UTF_8);</span>
                 }
-<span class="nc" id="L1390">            } catch (IOException e) {</span>
-<span class="nc" id="L1391">                log.warn(&quot;    Could not update &quot; + subPom + &quot;: &quot; + e.getMessage());</span>
-<span class="fc" id="L1392">            }</span>
-<span class="fc" id="L1393">        }</span>
-<span class="fc" id="L1394">    }</span>
+<span class="nc" id="L1446">            } catch (IOException e) {</span>
+<span class="nc" id="L1447">                log.warn(&quot;    Could not update &quot; + subPom + &quot;: &quot; + e.getMessage());</span>
+<span class="fc" id="L1448">            }</span>
+<span class="fc" id="L1449">        }</span>
+<span class="fc" id="L1450">    }</span>
 }
 </pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.15.202606040825</span></div></body></html>

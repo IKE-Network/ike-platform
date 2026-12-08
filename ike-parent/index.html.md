@@ -1,6 +1,6 @@
 ---
-date_published: 2026-12-06
-date_modified: 2026-12-06
+date_published: 2026-12-07
+date_modified: 2026-12-07
 canonical_url: https://ike.network/ike-platform/ike-parent/index.html
 ---
 
@@ -52,7 +52,7 @@ Inline `<dependencyManagement>` for the IKE ecosystem:
 
 - **IKE Tooling** — `ike-maven-plugin`, `ike-workspace-model`, `ike-build-standards` (multiple classifiers), `ike-maven-plugin-support`.
 - **IKE Docs** — `ike-doc-maven-plugin`, `koncept-asciidoc-extension`, `ike-doc-resources`, `minimal-fonts`, `docbook-xsl`, `semantic-linebreak`.
-- **AsciiDoc toolchain** — `asciidoctor-maven-plugin`, `asciidoctorj`, `asciidoctorj-pdf`, `asciidoctorj-diagram`, `jruby`.
+- **AsciiDoc toolchain** — `asciidoctor-maven-plugin`, `asciidoctorj`, `asciidoctorj-diagram`, `jruby`.
 - **Test dependencies** — JUnit 5, AssertJ, Mockito.
 
 ### [#asciidoc-documentation-pipeline](#asciidoc-documentation-pipeline)AsciiDoc documentation pipeline
@@ -60,7 +60,7 @@ Inline `<dependencyManagement>` for the IKE ecosystem:
 When a module has `src/docs/asciidoc/` (or `src/site/asciidoc/`), the AsciiDoc pipeline activates automatically:
 
 - HTML rendering via `asciidoctor-maven-plugin`.
-- Optional PDF rendering via Prawn or FOP backends.
+- Optional PDF rendering via Prince, Antenna House, WeasyPrint, XEP or FOP.
 - Kroki diagram rendering for PlantUML, Graphviz, etc.
 - Site integration so authored `.adoc` files render as part of `mvn site` alongside the auto-generated maven-site-plugin pages.
 - Semantic line breaks: `slb:reformat` runs over `src/docs/asciidoc/` before anything renders (IKE-Network/ike-issues#1439). By default it reports the passages of prose that are not in the one form, and writes nothing. A repository whose documents have been put in the form sets `slb.dryRun` to `false` where they live, and its build then puts any passage that is not in the form into it, and carries on. `-Dslb.skip=true` skips it.
@@ -69,8 +69,8 @@ When a module has `src/docs/asciidoc/` (or `src/site/asciidoc/`), the AsciiDoc p
 
 Two upstream plugins are declared in `<pluginManagement>` for inheriting projects to invoke as needed:
 
-- `network.ike.tooling:ike-maven-plugin` at `285` — `ike:*` goals (`release-draft`, `release-publish`, `inject-breadcrumb`, etc.).
-- `network.ike.docs:ike-doc-maven-plugin` at `150` — `idoc:*` render goals (AsciiDoc, multi-renderer PDF wrappers, etc.).
+- `network.ike.tooling:ike-maven-plugin` at `286` — `ike:*` goals (`release-draft`, `release-publish`, `inject-breadcrumb`, etc.).
+- `network.ike.docs:ike-doc-maven-plugin` at `151` — `idoc:*` render goals (AsciiDoc, multi-renderer PDF wrappers, etc.).
 
 Both are **regular plugins** — no `<extensions>true</extensions>`, no custom packaging contributed to the build extension realm. Their `<version>` interpolates from `${…​}` properties like any other managed plugin, and ordinary version-property tooling (`ws:align-publish`, `versions:set-property`) maintains them across releases.
 

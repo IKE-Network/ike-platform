@@ -1,6 +1,6 @@
 ---
-date_published: 2026-12-07
-date_modified: 2026-12-07
+date_published: 2026-12-08
+date_modified: 2026-12-08
 canonical_url: https://ike.network/ike-platform/ike-parent/dependency-management.html
 ---
 
@@ -12,10 +12,10 @@ The following is a list of compile dependencies in the DependencyManagement of t
 
 | GroupId | ArtifactId | Version | Classifier | Type | License |
 | --- | --- | --- | --- | --- | --- |
-| network.ike.docs | [docbook-xsl](https://github.com/IKE-Network/ike-docbook-xsl) | 151 | - | jar | [MIT License (DocBook XSL Stylesheets)](https://github.com/docbook/xslt10-stylesheets/blob/master/xsl/COPYING), [Apache License 2.0 (IKE Customization Layer)](https://www.apache.org/licenses/LICENSE-2.0) |
-| network.ike.docs | [ike-doc-resources](https://github.com/IKE-Network/ike-docs) | 151 | - | jar | [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
-| network.ike.docs | [koncept-asciidoc-extension](https://github.com/IKE-Network/ike-docs) | 151 | - | jar | [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
-| network.ike.docs | [minimal-fonts](https://github.com/IKE-Network/ike-minimal-fonts) | 151 | - | zip | [SIL Open Font License 1.1](https://scripts.sil.org/OFL) |
+| network.ike.docs | [docbook-xsl](https://github.com/IKE-Network/ike-docbook-xsl) | 152 | - | jar | [MIT License (DocBook XSL Stylesheets)](https://github.com/docbook/xslt10-stylesheets/blob/master/xsl/COPYING), [Apache License 2.0 (IKE Customization Layer)](https://www.apache.org/licenses/LICENSE-2.0) |
+| network.ike.docs | [ike-doc-resources](https://github.com/IKE-Network/ike-docs) | 152 | - | jar | [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
+| network.ike.docs | [koncept-asciidoc-extension](https://github.com/IKE-Network/ike-docs) | 152 | - | jar | [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
+| network.ike.docs | [minimal-fonts](https://github.com/IKE-Network/ike-minimal-fonts) | 152 | - | zip | [SIL Open Font License 1.1](https://scripts.sil.org/OFL) |
 | network.ike.tooling | [ike-build-standards](https://ike.network/ike-tooling/ike-build-standards/) | 286 | asciidoctorconfig | zip | [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | network.ike.tooling | [ike-build-standards](https://ike.network/ike-tooling/ike-build-standards/) | 286 | built-with | zip | [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | network.ike.tooling | [ike-build-standards](https://ike.network/ike-tooling/ike-build-standards/) | 286 | claude | zip | [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
@@ -52,8 +52,6 @@ The following is a list of compile dependencies in the DependencyManagement of t
 | org.apache.logging.log4j | [log4j-to-jul](https://logging.apache.org/log4j/2.x/) | 2.26.1 | - | jar | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | org.apache.logging.log4j | [log4j-to-slf4j](https://logging.apache.org/log4j/2.x/) | 2.26.1 | - | jar | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | org.apache.logging.log4j | [log4j-web](https://logging.apache.org/log4j/2.x/) | 2.26.1 | - | jar | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
-| org.asciidoctor | [asciidoctorj](https://github.com/asciidoctor/asciidoctorj) | 3.0.1 | - | jar | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| org.asciidoctor | [asciidoctorj-diagram](https://github.com/asciidoctor/asciidoctorj-diagram) | 3.2.1 | - | jar | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | org.slf4j | [jcl-over-slf4j](http://www.slf4j.org) | 2.0.20 | - | jar | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | org.slf4j | [jul-to-slf4j](http://www.slf4j.org) | 2.0.20 | - | jar | [MIT](https://opensource.org/license/mit) |
 | org.slf4j | [log4j-over-slf4j](http://www.slf4j.org) | 2.0.20 | - | jar | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |

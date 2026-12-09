@@ -1,12 +1,12 @@
 ---
-date_published: 2026-12-07
-date_modified: 2026-12-07
+date_published: 2026-12-08
+date_modified: 2026-12-08
 canonical_url: https://ike.network/ike-platform/ike-parent/built-with.html
 ---
 
 # Built With
 
-Open-source software that `ike-parent` 237 depends on, links against, ships within, or invokes at runtime.
+Open-source software that `ike-parent` 238 depends on, links against, ships within, or invokes at runtime.
 
 Three layers of attribution ship with each release:
 
@@ -75,8 +75,7 @@ Components covered by the project-wide supplement at `src/main/built-with/supple
 | Component | License | Role |
 | --- | --- | --- |
 | [AsciidoctorJ](https://asciidoctor.org/) | `MIT` | ike-parent activates the AsciiDoc pipeline through profiles when a consumer module has src/docs/asciidoc/ or src/site/asciidoc/. The toolchain itself lives in ike-docs (see that reactor’s built-with for full detail). |
-| [AsciidoctorJ PDF / Diagram](https://github.com/asciidoctor/) | `MIT` | PDF rendering and diagram support for AsciiDoc. |
-| [JRuby](https://www.jruby.org/) | `EPL-2.0 OR GPL-2.0-only OR LGPL-2.1-only` | Embedded Ruby runtime that Asciidoctor itself runs on. Pulled in transitively by AsciidoctorJ. The OR is consumer’s choice — for downstream users including IKE, EPL-2.0 is the most redistribution-friendly of the three. |
+| [JRuby](https://www.jruby.org/) | `EPL-2.0 OR GPL-2.0-only OR LGPL-2.1-only` | Embedded Ruby runtime that the Maven site’s AsciiDoc parser runs on, pulled in transitively by asciidoctor-parser-doxia-module. The documentation build does not use it. The OR is the consumer’s choice, and for downstream users including IKE, EPL-2.0 is the most redistribution-friendly of the three. |
 | [Sentry Maven Skin](https://github.com/sentrysoftware/maven-skins) | `Apache-2.0` | The Maven Site skin every published page uses. Provides the navigation chrome, breadcrumbs, and template structure. The IKE Forest theme overlays Sentry’s defaults via the site-theme classifier produced by ike-build-standards (#318). |
 | [Prism](https://prismjs.com/) | `MIT` | Syntax highlighter for code blocks in rendered HTML. |
 | [Font Awesome (free tier)](https://fontawesome.com/) | `CC-BY-4.0 AND OFL-1.1 AND MIT` | Icon set used in rendered HTML. Different files under different licenses — icons under CC-BY-4.0; fonts under OFL-1.1; JS under MIT. |

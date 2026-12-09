@@ -1,6 +1,6 @@
 ---
-date_published: 2026-12-07
-date_modified: 2026-12-07
+date_published: 2026-12-08
+date_modified: 2026-12-08
 canonical_url: https://ike.network/ike-platform/ike-parent/index.html
 ---
 
@@ -52,14 +52,13 @@ Inline `<dependencyManagement>` for the IKE ecosystem:
 
 - **IKE Tooling** — `ike-maven-plugin`, `ike-workspace-model`, `ike-build-standards` (multiple classifiers), `ike-maven-plugin-support`.
 - **IKE Docs** — `ike-doc-maven-plugin`, `koncept-asciidoc-extension`, `ike-doc-resources`, `minimal-fonts`, `docbook-xsl`, `semantic-linebreak`.
-- **AsciiDoc toolchain** — `asciidoctor-maven-plugin`, `asciidoctorj`, `asciidoctorj-diagram`, `jruby`.
 - **Test dependencies** — JUnit 5, AssertJ, Mockito.
 
 ### [#asciidoc-documentation-pipeline](#asciidoc-documentation-pipeline)AsciiDoc documentation pipeline
 
 When a module has `src/docs/asciidoc/` (or `src/site/asciidoc/`), the AsciiDoc pipeline activates automatically:
 
-- HTML rendering via `asciidoctor-maven-plugin`.
+- HTML rendering via `idoc:asciidoc` from ike-docs.
 - Optional PDF rendering via Prince, Antenna House, WeasyPrint, XEP or FOP.
 - Kroki diagram rendering for PlantUML, Graphviz, etc.
 - Site integration so authored `.adoc` files render as part of `mvn site` alongside the auto-generated maven-site-plugin pages.
@@ -70,7 +69,7 @@ When a module has `src/docs/asciidoc/` (or `src/site/asciidoc/`), the AsciiDoc p
 Two upstream plugins are declared in `<pluginManagement>` for inheriting projects to invoke as needed:
 
 - `network.ike.tooling:ike-maven-plugin` at `286` — `ike:*` goals (`release-draft`, `release-publish`, `inject-breadcrumb`, etc.).
-- `network.ike.docs:ike-doc-maven-plugin` at `151` — `idoc:*` render goals (AsciiDoc, multi-renderer PDF wrappers, etc.).
+- `network.ike.docs:ike-doc-maven-plugin` at `152` — `idoc:*` render goals (AsciiDoc, multi-renderer PDF wrappers, etc.).
 
 Both are **regular plugins** — no `<extensions>true</extensions>`, no custom packaging contributed to the build extension realm. Their `<version>` interpolates from `${…​}` properties like any other managed plugin, and ordinary version-property tooling (`ws:align-publish`, `versions:set-property`) maintains them across releases.
 

@@ -762,6 +762,7 @@ public class ScaffoldConventionReconciler implements Reconciler {
         }
 
         if (!propsMissing && !mvnwMissing && !mvnwCmdMissing && !legacy) {
+            moveWrapperToNexus(root, run, publish, log);
             return;
         }
 
@@ -799,6 +800,40 @@ public class ScaffoldConventionReconciler implements Reconciler {
                 run.applied++;
             } catch (IOException e) {
                 log.warn("  Could not install Maven wrapper: " + e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Point a well-formed root wrapper that downloads Maven from another
+     * repository (Maven Central, as earlier scaffolds wrote) at the IKE
+     * Nexus, keeping its pinned version (IKE-Network/ike-issues#1451).
+     */
+    private static void moveWrapperToNexus(Path root, Run run,
+                                           boolean publish, Log log) {
+        String repository;
+        try {
+            repository = MavenWrapper.readDistributionRepository(root);
+        } catch (IOException e) {
+            log.warn("  Could not read maven-wrapper.properties: "
+                    + e.getMessage());
+            return;
+        }
+        if (repository == null
+                || MavenWrapper.DISTRIBUTION_REPOSITORY.equals(repository)) {
+            return;
+        }
+        run.drift.add("mvnw: download Maven from "
+                + MavenWrapper.DISTRIBUTION_REPOSITORY + " (now "
+                + repository + ")");
+        if (publish) {
+            try {
+                if (MavenWrapper.rewriteDistributionRepository(root)) {
+                    run.applied++;
+                }
+            } catch (IOException e) {
+                log.warn("  Could not update maven-wrapper.properties: "
+                        + e.getMessage());
             }
         }
     }

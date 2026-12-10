@@ -42,7 +42,9 @@ class MavenWrapperTest {
         assertThat(props)
                 .contains("wrapperVersion=" + MavenWrapper.WRAPPER_VERSION)
                 .contains("distributionType=only-script")
-                .contains("distributionUrl=https://repo.maven.apache.org/")
+                .contains("distributionUrl="
+                        + MavenWrapper.DISTRIBUTION_REPOSITORY + "/org/apache/maven/")
+                .doesNotContain("repo.maven.apache.org")
                 .contains("apache-maven-" + VERSION + "-bin.zip");
 
         // mvnw is the standard Apache launcher, executable
@@ -277,5 +279,58 @@ class MavenWrapperTest {
                 tmp.resolve(".mvn/wrapper/maven-wrapper.properties"),
                 StandardCharsets.UTF_8))
                 .isEqualTo(before);
+    }
+
+    @Test
+    void rewriteDistributionRepository_movesCentralUrlToNexus(@TempDir Path tmp)
+            throws IOException {
+        Files.createDirectories(tmp.resolve(".mvn/wrapper"));
+        Files.writeString(tmp.resolve(".mvn/wrapper/maven-wrapper.properties"),
+                "# header kept\n"
+                + "wrapperVersion=3.3.2\n"
+                + "distributionType=only-script\n"
+                + "distributionUrl=https://repo.maven.apache.org/maven2/org/"
+                + "apache/maven/apache-maven/" + VERSION + "/apache-maven-"
+                + VERSION + "-bin.tar.gz\n",
+                StandardCharsets.UTF_8);
+        assertThat(MavenWrapper.hasForeignDistributionRepository(tmp)).isTrue();
+        assertThat(MavenWrapper.readDistributionRepository(tmp))
+                .isEqualTo("https://repo.maven.apache.org/maven2");
+
+        assertThat(MavenWrapper.rewriteDistributionRepository(tmp)).isTrue();
+
+        String props = Files.readString(
+                tmp.resolve(".mvn/wrapper/maven-wrapper.properties"),
+                StandardCharsets.UTF_8);
+        assertThat(props)
+                .startsWith("# header kept\n")
+                .contains("distributionUrl=" + MavenWrapper.DISTRIBUTION_REPOSITORY
+                        + "/org/apache/maven/apache-maven/" + VERSION
+                        + "/apache-maven-" + VERSION + "-bin.tar.gz")
+                .doesNotContain("repo.maven.apache.org");
+        assertThat(MavenWrapper.readPinnedVersion(tmp)).isEqualTo(VERSION);
+        assertThat(MavenWrapper.hasForeignDistributionRepository(tmp)).isFalse();
+        // Converged: a second rewrite changes nothing.
+        assertThat(MavenWrapper.rewriteDistributionRepository(tmp)).isFalse();
+    }
+
+    @Test
+    void rewriteDistributionRepository_isNoOpForFreshWrapperOrAbsentFile(
+            @TempDir Path tmp) throws IOException {
+        assertThat(MavenWrapper.rewriteDistributionRepository(tmp)).isFalse();
+        assertThat(MavenWrapper.readDistributionRepository(tmp)).isNull();
+
+        MavenWrapper.writeMissingFiles(tmp, VERSION);
+
+        assertThat(MavenWrapper.readDistributionRepository(tmp))
+                .isEqualTo(MavenWrapper.DISTRIBUTION_REPOSITORY);
+        assertThat(MavenWrapper.rewriteDistributionRepository(tmp)).isFalse();
+    }
+
+    @Test
+    void distributionUrl_namesNexusZip() {
+        assertThat(MavenWrapper.distributionUrl("4.0.0-rc-7")).isEqualTo(
+                "https://nexus.tinkar.org/repository/ike-public/org/apache/"
+                + "maven/apache-maven/4.0.0-rc-7/apache-maven-4.0.0-rc-7-bin.zip");
     }
 }

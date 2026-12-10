@@ -52,6 +52,26 @@ public final class MavenWrapper {
      */
     public static final String DISTRIBUTION_TYPE = "only-script";
 
+    /**
+     * Repository the wrapper downloads Maven itself from: the IKE Nexus
+     * {@code ike-public} group, never Maven Central
+     * (IKE-Network/ike-issues#1451). Written into the
+     * {@code distributionUrl} of every generated
+     * {@code maven-wrapper.properties}, and the repository every existing
+     * wrapper converges to on {@code ws:scaffold-publish}.
+     */
+    public static final String DISTRIBUTION_REPOSITORY =
+            "https://nexus.tinkar.org/repository/ike-public";
+
+    /**
+     * Matches a {@code distributionUrl} line, capturing the repository
+     * part (everything before {@code /org/apache/maven/apache-maven/})
+     * so {@link #rewriteDistributionRepository} can swap it without
+     * touching the version.
+     */
+    private static final Pattern DISTRIBUTION_URL_REPOSITORY =
+            Pattern.compile("(?m)^(distributionUrl=)(.+?)(/org/apache/maven/apache-maven/)");
+
     /** Extracts the Maven version from a wrapper {@code distributionUrl}. */
     private static final Pattern DISTRIBUTION_VERSION =
             Pattern.compile("apache-maven-(.+?)-bin\\.(?:zip|tar\\.gz)");
@@ -240,10 +260,82 @@ public final class MavenWrapper {
                 + WsGoal.SCAFFOLD_INIT.qualified() + " from workspace.yaml\n"
                 + "wrapperVersion=" + WRAPPER_VERSION + "\n"
                 + "distributionType=" + DISTRIBUTION_TYPE + "\n"
-                + "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/"
-                + "apache-maven/" + mavenVersion + "/apache-maven-" + mavenVersion
-                + "-bin.zip\n";
+                + "distributionUrl=" + distributionUrl(mavenVersion) + "\n";
         Files.writeString(propsFile, props, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * The {@code distributionUrl} of the Maven {@code -bin.zip} for the
+     * given version, in {@link #DISTRIBUTION_REPOSITORY}.
+     *
+     * @param mavenVersion Maven version (e.g. {@code 4.0.0-rc-7})
+     * @return the full download URL of that Maven distribution
+     */
+    public static String distributionUrl(String mavenVersion) {
+        return DISTRIBUTION_REPOSITORY + "/org/apache/maven/apache-maven/"
+                + mavenVersion + "/apache-maven-" + mavenVersion + "-bin.zip";
+    }
+
+    /**
+     * Read the repository part of the {@code distributionUrl} in an
+     * existing {@code .mvn/wrapper/maven-wrapper.properties}: everything
+     * before {@code /org/apache/maven/apache-maven/}.
+     *
+     * @param wsDir directory holding {@code .mvn/wrapper/maven-wrapper.properties}
+     * @return the repository URL, or null when the file is absent or its
+     *         {@code distributionUrl} does not have the standard layout
+     * @throws IOException if the file exists but cannot be read
+     */
+    public static String readDistributionRepository(Path wsDir) throws IOException {
+        Path propsFile = wsDir.resolve(".mvn").resolve("wrapper")
+                .resolve("maven-wrapper.properties");
+        if (!Files.exists(propsFile)) {
+            return null;
+        }
+        Matcher m = DISTRIBUTION_URL_REPOSITORY.matcher(
+                Files.readString(propsFile, StandardCharsets.UTF_8));
+        return m.find() ? m.group(2) : null;
+    }
+
+    /**
+     * Report whether an existing wrapper downloads Maven from somewhere
+     * other than {@link #DISTRIBUTION_REPOSITORY}.
+     *
+     * @param wsDir directory holding {@code .mvn/wrapper/maven-wrapper.properties}
+     * @return true when the file exists with a standard
+     *         {@code distributionUrl} that names another repository
+     * @throws IOException if the file exists but cannot be read
+     */
+    public static boolean hasForeignDistributionRepository(Path wsDir) throws IOException {
+        String repository = readDistributionRepository(wsDir);
+        return repository != null && !DISTRIBUTION_REPOSITORY.equals(repository);
+    }
+
+    /**
+     * Point an existing wrapper's {@code distributionUrl} at
+     * {@link #DISTRIBUTION_REPOSITORY}, keeping the pinned version, the
+     * archive extension and the rest of the file as they are.
+     *
+     * @param wsDir directory holding {@code .mvn/wrapper/maven-wrapper.properties}
+     * @return true when the file was changed; false when it is absent,
+     *         has no standard {@code distributionUrl}, or already names
+     *         {@link #DISTRIBUTION_REPOSITORY}
+     * @throws IOException if the file exists but cannot be read or written
+     */
+    public static boolean rewriteDistributionRepository(Path wsDir) throws IOException {
+        Path propsFile = wsDir.resolve(".mvn").resolve("wrapper")
+                .resolve("maven-wrapper.properties");
+        if (!Files.exists(propsFile)) {
+            return false;
+        }
+        String content = Files.readString(propsFile, StandardCharsets.UTF_8);
+        String updated = DISTRIBUTION_URL_REPOSITORY.matcher(content).replaceAll(
+                "$1" + Matcher.quoteReplacement(DISTRIBUTION_REPOSITORY) + "$3");
+        if (updated.equals(content)) {
+            return false;
+        }
+        Files.writeString(propsFile, updated, StandardCharsets.UTF_8);
+        return true;
     }
 
     /**

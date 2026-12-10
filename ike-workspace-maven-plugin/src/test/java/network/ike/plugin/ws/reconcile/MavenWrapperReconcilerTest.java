@@ -174,4 +174,59 @@ class MavenWrapperReconcilerTest {
                 .detect(ctx(tmp, Map.of())).hasDrift())
                 .isFalse();
     }
+
+    /** Write a subproject wrapper that downloads Maven from Central. */
+    private static Path writeCentralWrapper(Path tmp, String name, String version)
+            throws IOException {
+        Path props = tmp.resolve(name).resolve(".mvn").resolve("wrapper")
+                .resolve("maven-wrapper.properties");
+        Files.createDirectories(props.getParent());
+        Files.writeString(props,
+                "distributionType=only-script\n"
+                + "distributionUrl=https://repo.maven.apache.org/maven2/org/"
+                + "apache/maven/apache-maven/" + version + "/apache-maven-"
+                + version + "-bin.zip\n",
+                StandardCharsets.UTF_8);
+        return props;
+    }
+
+    @Test
+    void detect_reportsWrapperDownloadingFromCentral(@TempDir Path tmp)
+            throws IOException {
+        writeWrapper(tmp, "alpha", EXPECTED);
+        writeCentralWrapper(tmp, "beta", EXPECTED);   // right version, wrong repository
+        writeWrapper(tmp, "gamma", STALE);
+
+        DriftReport drift = new MavenWrapperReconciler().detect(ctx(tmp, Map.of()));
+
+        assertThat(drift.detailLines()).containsExactly(
+                "beta: download Maven from " + MavenWrapper.DISTRIBUTION_REPOSITORY
+                + " (now https://repo.maven.apache.org/maven2)");
+    }
+
+    @Test
+    void apply_movesCentralWrapperToNexusAndRepinsVersion(@TempDir Path tmp)
+            throws IOException {
+        Path beta = writeCentralWrapper(tmp, "beta", STALE);   // both drifts
+
+        MavenWrapperReconciler reconciler = new MavenWrapperReconciler();
+        reconciler.apply(ctx(tmp, Map.of()));
+
+        assertThat(Files.readString(beta, StandardCharsets.UTF_8))
+                .contains("distributionUrl=" + MavenWrapper.distributionUrl(EXPECTED))
+                .doesNotContain("repo.maven.apache.org")
+                .doesNotContain(STALE);
+        assertThat(reconciler.detect(ctx(tmp, Map.of())).hasDrift()).isFalse();
+    }
+
+    @Test
+    void apply_optOutLeavesCentralWrapper(@TempDir Path tmp) throws IOException {
+        Path beta = writeCentralWrapper(tmp, "beta", EXPECTED);
+
+        new MavenWrapperReconciler()
+                .apply(ctx(tmp, Map.of("updateWrapper", "false")));
+
+        assertThat(Files.readString(beta, StandardCharsets.UTF_8))
+                .contains("repo.maven.apache.org");
+    }
 }

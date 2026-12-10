@@ -33,6 +33,12 @@ import java.util.Map;
  * drift in draft mode, and rewrites the {@code distributionUrl} (and the
  * legacy {@code maven.version} key, when present) in publish mode.
  *
+ * <p>It also keeps each wrapper downloading Maven from the IKE Nexus
+ * ({@link MavenWrapper#DISTRIBUTION_REPOSITORY}), never Maven Central
+ * (IKE-Network/ike-issues#1451): a {@code distributionUrl} naming any
+ * other repository is reported, and moved in publish mode with its
+ * version kept.
+ *
  * <p>Scope is the <em>version</em> only — {@link ScaffoldConventionReconciler}
  * owns wrapper <em>presence</em> (regenerating missing files and replacing
  * the legacy custom launcher), but only for the workspace root and only
@@ -53,7 +59,7 @@ public class MavenWrapperReconciler implements Reconciler {
 
     @Override
     public String dimension() {
-        return "Maven wrapper version";
+        return "Maven wrapper version and download repository";
     }
 
     @Override
@@ -69,12 +75,16 @@ public class MavenWrapperReconciler implements Reconciler {
         }
         List<String> detail = new ArrayList<>();
         for (Change c : changes) {
-            detail.add(c.name() + ": " + c.actual() + " → " + c.expected());
+            detail.add(c.repository()
+                    ? c.name() + ": download Maven from " + c.expected()
+                            + " (now " + c.actual() + ")"
+                    : c.name() + ": " + c.actual() + " → " + c.expected());
         }
         String summary = changes.size()
-                + " wrapper(s) pinned to the wrong Maven version";
+                + " wrapper change(s): wrong Maven version or download repository";
         String action = "rewrite each subproject's maven-wrapper.properties "
-                + "to the workspace Maven version on scaffold-publish";
+                + "to the workspace Maven version and the IKE Nexus on "
+                + "scaffold-publish";
         String optOut = "mvn " + WsGoal.SCAFFOLD_PUBLISH.qualified()
                 + " -D" + optOutFlag() + "=false";
         return new DriftReport(dimension(), true, summary, detail,
@@ -96,7 +106,10 @@ public class MavenWrapperReconciler implements Reconciler {
         for (Change c : changes) {
             Path dir = new File(ctx.workspaceRoot(), c.name()).toPath();
             try {
-                if (MavenWrapper.rewritePinnedVersion(dir, c.expected())) {
+                boolean changed = c.repository()
+                        ? MavenWrapper.rewriteDistributionRepository(dir)
+                        : MavenWrapper.rewritePinnedVersion(dir, c.expected());
+                if (changed) {
                     rewritten++;
                 }
             } catch (IOException e) {
@@ -104,27 +117,33 @@ public class MavenWrapperReconciler implements Reconciler {
                         + "for " + c.name() + ": " + e.getMessage(), e);
             }
         }
-        ctx.log().info("  " + dimension() + ": pinned " + rewritten
-                + " wrapper(s) to the workspace Maven version");
+        ctx.log().info("  " + dimension() + ": made " + rewritten
+                + " wrapper change(s)");
     }
 
     // ── Change computation (shared by detect and apply) ─────────────
 
     /**
-     * One subproject's wrapper-version drift.
+     * One subproject's wrapper drift: either its pinned Maven version or
+     * the repository it downloads Maven from.
      *
-     * @param name     the subproject name
-     * @param actual   the version its wrapper currently pins
-     * @param expected the version it should pin (override or default)
+     * @param name       the subproject name
+     * @param actual     the version (or repository) its wrapper names now
+     * @param expected   the version (or repository) it should name
+     * @param repository true for download-repository drift, false for
+     *                   version drift
      */
-    private record Change(String name, String actual, String expected) {}
+    private record Change(String name, String actual, String expected,
+                          boolean repository) {}
 
     /**
      * Compute the wrapper-version drift across all subprojects. The
      * expected version is the subproject's own {@code maven-version}
      * override when set, otherwise {@code defaults.maven-version}.
-     * Subprojects with no expected version, no wrapper file, or an
-     * unreadable wrapper are skipped.
+     * Subprojects with no wrapper file or an unreadable wrapper are
+     * skipped; version drift is checked only where an expected version
+     * is declared. A wrapper whose {@code distributionUrl} names a
+     * repository other than the IKE Nexus is reported as well.
      *
      * @param ctx the workspace context
      * @return the list of drifted subprojects (empty when converged)
@@ -141,9 +160,6 @@ public class MavenWrapperReconciler implements Reconciler {
             String override = entry.getValue().mavenVersion();
             String expected = (override != null && !override.isBlank())
                     ? override : defaultVersion;
-            if (expected == null || expected.isBlank()) {
-                continue;
-            }
             Path dir = new File(ctx.workspaceRoot(), name).toPath();
             Path props = dir.resolve(".mvn").resolve("wrapper")
                     .resolve("maven-wrapper.properties");
@@ -151,18 +167,24 @@ public class MavenWrapperReconciler implements Reconciler {
                 continue;
             }
             String actual;
+            String repository;
             try {
                 actual = MavenWrapper.readPinnedVersion(dir);
+                repository = MavenWrapper.readDistributionRepository(dir);
             } catch (IOException e) {
-                ctx.log().warn("  " + name + ": cannot read wrapper version — "
+                ctx.log().warn("  " + name + ": cannot read wrapper — "
                         + e.getMessage());
                 continue;
             }
-            if (actual == null || actual.isBlank()) {
-                continue;
+            if (expected != null && !expected.isBlank()
+                    && actual != null && !actual.isBlank()
+                    && !expected.equals(actual)) {
+                changes.add(new Change(name, actual, expected, false));
             }
-            if (!expected.equals(actual)) {
-                changes.add(new Change(name, actual, expected));
+            if (repository != null
+                    && !MavenWrapper.DISTRIBUTION_REPOSITORY.equals(repository)) {
+                changes.add(new Change(name, repository,
+                        MavenWrapper.DISTRIBUTION_REPOSITORY, true));
             }
         }
         return changes;

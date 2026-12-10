@@ -496,8 +496,9 @@ public final class SubprojectInitializer {
     }
 
     /**
-     * Shared wrapper writer. Skips when the wrapper is already standard
-     * and pinned to the requested version; otherwise rewrites the
+     * Shared wrapper writer. Skips when the wrapper is already standard,
+     * pinned to the requested version and downloading Maven from the IKE
+     * Nexus (IKE-Network/ike-issues#1451); otherwise rewrites the
      * properties file, creates {@code mvnw} / {@code mvnw.cmd} when
      * missing, and replaces the legacy custom wrapper in full.
      */
@@ -506,8 +507,10 @@ public final class SubprojectInitializer {
         try {
             String currentVersion = MavenWrapper.readPinnedVersion(dir);
             boolean legacy = MavenWrapper.isLegacyWrapper(dir);
+            boolean foreignRepository =
+                    MavenWrapper.hasForeignDistributionRepository(dir);
 
-            if (currentVersion != null && !legacy
+            if (currentVersion != null && !legacy && !foreignRepository
                     && mavenVersion.equals(currentVersion)) {
                 log.debug("    " + (rootLabel != null ? rootLabel + " " : "")
                         + "Maven wrapper already at " + mavenVersion);
@@ -518,9 +521,13 @@ public final class SubprojectInitializer {
             if (legacy) {
                 log.info(prefix + "replacing legacy Maven wrapper (Maven "
                         + mavenVersion + ")");
-            } else if (currentVersion != null) {
+            } else if (currentVersion != null
+                    && !mavenVersion.equals(currentVersion)) {
                 log.info(prefix + "updating Maven wrapper: " + currentVersion
                         + " → " + mavenVersion);
+            } else if (currentVersion != null) {
+                log.info(prefix + "Maven wrapper now downloads Maven from "
+                        + MavenWrapper.DISTRIBUTION_REPOSITORY);
             } else {
                 log.info((rootLabel != null ? "  + " + rootLabel + " — " : "    ")
                         + "installing Maven wrapper for Maven " + mavenVersion);

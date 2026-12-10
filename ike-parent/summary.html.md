@@ -1,6 +1,6 @@
 ---
-date_published: 2026-12-08
-date_modified: 2026-12-08
+date_published: 2026-12-09
+date_modified: 2026-12-09
 canonical_url: https://ike.network/ike-platform/ike-parent/summary.html
 ---
 
@@ -27,5 +27,5 @@ canonical_url: https://ike.network/ike-platform/ike-parent/summary.html
 | --- | --- |
 | GroupId | network.ike.platform |
 | ArtifactId | ike-parent |
-| Version | 239 |
+| Version | 240 |
 | Type | pom |

@@ -1,6 +1,6 @@
 ---
-date_published: 2026-12-08
-date_modified: 2026-12-08
+date_published: 2026-12-09
+date_modified: 2026-12-09
 canonical_url: https://ike.network/ike-platform/cutting-a-release.html
 ---
 

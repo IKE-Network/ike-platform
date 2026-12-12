@@ -498,6 +498,150 @@ public class VcsOperations {
     }
 
     /**
+     * Fetch the remote the current branch tracks, so {@code @{u}} is
+     * current before a pull decides what, if anything, to do. A bare
+     * {@code git fetch} fetches the upstream's remote (else
+     * {@code origin}) — the same remote {@code git pull} would. Passes
+     * {@code -c maintenance.auto=false} for the reason given at
+     * {@link #fetch}.
+     *
+     * @param dir the repository root directory
+     * @param log Maven logger
+     * @throws MojoException if the fetch fails (unreachable remote,
+     *                       denied credentials)
+     */
+    public static void fetchUpstream(File dir, Log log) throws MojoException {
+        run(dir, log, null, "git", "-c", "maintenance.auto=false",
+                "fetch", "--quiet");
+    }
+
+    /**
+     * Count the merge commits in a rev range — for a pull, the range
+     * {@code @{u}..HEAD} says whether the local commits a rebase would
+     * replay include merges (a sibling landing's
+     * {@code Merge feature/<x> into main}), which a plain rebase would
+     * flatten.
+     *
+     * @param dir   the repository root directory
+     * @param range the rev range, e.g. {@code "@{u}..HEAD"}
+     * @return the number of merge commits in the range
+     * @throws MojoException if the range does not resolve
+     */
+    public static int mergeCommitCount(File dir, String range)
+            throws MojoException {
+        String output = captureRead(dir, "git", "rev-list", "--count",
+                "--merges", range);
+        try {
+            return Integer.parseInt(output.trim());
+        } catch (NumberFormatException e) {
+            throw new MojoException("git rev-list --count --merges " + range
+                    + " in " + dir + " gave '" + output + "'", e);
+        }
+    }
+
+    /**
+     * Rebase the current branch onto its upstream ({@code git rebase}
+     * with no argument: the configured upstream, with
+     * {@code --fork-point} — what {@code git pull --rebase} does after
+     * its fetch). With {@code keepMerges} the rebase runs with
+     * {@code --rebase-merges}, so local merge commits are recreated as
+     * merges rather than flattened into a line of their branches'
+     * commits. Flattened, a working-set root's sibling landings replay
+     * each feature's {@code feature: set version …} commit in a line,
+     * and the second one stops on a {@code pom.xml} version conflict
+     * even when the upstream has not moved.
+     *
+     * <p>A rebase that stops leaves the repository mid-rebase; callers
+     * must {@link #abortInProgress abort} it.
+     *
+     * @param dir        the repository root directory
+     * @param log        Maven logger
+     * @param keepMerges whether to pass {@code --rebase-merges}
+     * @throws MojoException if the rebase stops (conflict) or git fails
+     */
+    public static void rebaseOntoUpstream(File dir, Log log, boolean keepMerges)
+            throws MojoException {
+        if (keepMerges) {
+            runWithContext(dir, log, "git", "rebase", "--rebase-merges");
+        } else {
+            runWithContext(dir, log, "git", "rebase");
+        }
+    }
+
+    /**
+     * Name the multi-step operation a repository is in the middle of —
+     * {@code "rebase"}, {@code "merge"}, {@code "cherry-pick"} or
+     * {@code "revert"} — read from the state files git keeps in the git
+     * directory ({@code rebase-merge/}, {@code rebase-apply/},
+     * {@code MERGE_HEAD}, {@code CHERRY_PICK_HEAD}, {@code REVERT_HEAD}).
+     *
+     * @param dir the repository root directory
+     * @return the operation in progress; empty when none is, or when the
+     *         git directory cannot be read
+     */
+    public static Optional<String> operationInProgress(File dir) {
+        if (gitPathExists(dir, "rebase-merge")
+                || gitPathExists(dir, "rebase-apply")) {
+            return Optional.of("rebase");
+        }
+        if (gitPathExists(dir, "MERGE_HEAD")) {
+            return Optional.of("merge");
+        }
+        if (gitPathExists(dir, "CHERRY_PICK_HEAD")) {
+            return Optional.of("cherry-pick");
+        }
+        if (gitPathExists(dir, "REVERT_HEAD")) {
+            return Optional.of("revert");
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Abort an in-progress rebase or merge, returning the branch, index
+     * and working tree to where the operation started
+     * ({@code git rebase --abort} / {@code git merge --abort}). Call it
+     * only for an operation the caller itself started.
+     *
+     * @param dir the repository root directory
+     * @param log Maven logger
+     * @return the operation aborted ({@code "rebase"} or
+     *         {@code "merge"}); empty when neither was in progress
+     * @throws MojoException if the abort itself fails
+     */
+    public static Optional<String> abortInProgress(File dir, Log log)
+            throws MojoException {
+        Optional<String> operation = operationInProgress(dir);
+        if (operation.isEmpty()) {
+            return Optional.empty();
+        }
+        switch (operation.get()) {
+            case "rebase" -> run(dir, log, null, "git", "rebase", "--abort");
+            case "merge" -> run(dir, log, null, "git", "merge", "--abort");
+            default -> {
+                return Optional.empty();
+            }
+        }
+        return operation;
+    }
+
+    /** Whether {@code git rev-parse --git-path <name>} names an existing file. */
+    private static boolean gitPathExists(File dir, String name) {
+        try {
+            String path = capture(dir, "git", "rev-parse", "--git-path", name);
+            if (path.isEmpty()) {
+                return false;
+            }
+            java.nio.file.Path resolved = java.nio.file.Path.of(path);
+            if (!resolved.isAbsolute()) {
+                resolved = dir.toPath().resolve(resolved);
+            }
+            return java.nio.file.Files.exists(resolved);
+        } catch (MojoException e) {
+            return false;
+        }
+    }
+
+    /**
      * Soft reset (no --hard) — updates HEAD and index, leaves working tree.
      *
      * @param dir the repository root directory

@@ -1,6 +1,6 @@
 ---
-date_published: 2026-12-09
-date_modified: 2026-12-09
+date_published: 2026-12-11
+date_modified: 2026-12-11
 canonical_url: https://ike.network/ike-platform/workspace-getting-started.html
 ---
 
@@ -63,7 +63,7 @@ Open the workspace `pom.xml` as a project. File-activated profiles automatically
 mvn ws:pull
 ```
 
-Runs `git pull --rebase` in every checked-out component.
+Takes each checked-out component’s upstream commits in: a fast-forward when it has none of its own, else a rebase that keeps merge commits. A component already up to date is left untouched.
 
 ### [#full-overview](#full-overview)Full overview
 

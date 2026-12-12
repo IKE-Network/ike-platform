@@ -1,6 +1,6 @@
 ---
-date_published: 2026-12-09
-date_modified: 2026-12-09
+date_published: 2026-12-11
+date_modified: 2026-12-11
 canonical_url: https://ike.network/ike-platform/ike-workspace-maven-plugin/ws-goals.html
 ---
 
@@ -48,7 +48,7 @@ Draft / publish split Most state-mutating goals come in two forms — `**-draft*
 | [ws:lint — preflight hygiene gate](#lint) | inspection | Surface preflight hygiene conditions (report-only) |
 | [ws:overview — consolidated dashboard](#overview) | inspection | Consolidated manifest + graph + status + cascade |
 | [ws:post-release — bump to next development version](#post-release) | release | Bump every member to the next development version |
-| [ws:pull — git pull across the workspace](#pull) | sync | `git pull --rebase` across the workspace |
+| [ws:pull — git pull across the workspace](#pull) | sync | Take each member’s upstream commits in (fast-forward or rebase, merges kept) |
 | [ws:push — git push across the workspace](#push) | sync | `git push` across the workspace |
 | [reconcile-branches](#reconcile-branches-draft) | recovery | Reconcile `workspace.yaml` branch fields with on-disk git |
 | [ws:reconcile-branches — recover yaml/git mismatch](#reconcile-branches-publish) | recovery | Apply branch reconciliation |
@@ -236,7 +236,15 @@ mvn ws:sync
 
 ### [#wspull--git-pull-across-the-workspace](#wspull--git-pull-across-the-workspace)ws:pull — git pull across the workspace
 
-Pull latest changes across the workspace. When the workspace root is itself a git repository (i.e. has a `.git` directory), it is pulled first so any changes to the root POM or `workspace.yaml` land before subproject operations run. Runs `git pull --rebase` in each cloned subproject directory in topological order. Uninitialized components are skipped with a warning.
+Pull latest changes across the workspace. When the workspace root is itself a git repository (i.e. has a `.git` directory), it is pulled first so any changes to the root POM or `workspace.yaml` land before subproject operations run. Then each cloned subproject is pulled in topological order. Uninitialized components are skipped with a warning.
+
+Each repository is pulled the least invasive way that takes its upstream’s commits in:
+
+- **Up to date** — the upstream is already an ancestor of `HEAD`, however many local commits (merges included) are ahead: reported, not touched.
+- **Behind only** — fast-forward.
+- **Diverged** — rebase the local commits onto the upstream, with `--rebase-merges` when they include merge commits (a working-set root’s sibling landings), so merges are kept, never flattened.
+
+A pull that stops on a conflict is aborted, so no repository is left mid-rebase; the report names it and the conflicting files, with the pull to run by hand.
 
 ```
 mvn ws:pull

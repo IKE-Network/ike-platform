@@ -21,6 +21,12 @@ import java.util.Optional;
  * from a single repository, operates on that repository only. The scope is
  * resolved via {@link #resolveWorkingSet()} (ike-issues#611).
  *
+ * <p>Every repository is tried, so one refused push does not hold the
+ * others back. When any push failed the goal then fails, naming each
+ * repository that failed with git's reason, after writing its report — a
+ * failed push never ends {@code BUILD SUCCESS}, so a script that checks
+ * the exit code never takes it as pushed (IKE-Network/ike-issues#1467).
+ *
  * <p>Usage:
  * <pre>{@code
  * mvn ws:push
@@ -40,12 +46,13 @@ public class PushMojo extends AbstractWorkspaceMojo {
 
     /**
      * When {@code true}, the first push failure (e.g. non-fast-forward,
-     * authentication error) halts the goal with a {@link MojoException}
-     * instead of warning and continuing. Default {@code false} preserves
-     * the per-subproject best-effort behavior; {@link WsSyncMojo} sets
-     * this to {@code true} so a non-fast-forward leaves the workspace
-     * in a known state for the user to resolve, rather than appearing
-     * to succeed for some subprojects and silently failing for others.
+     * authentication error) stops the goal: the members after it are not
+     * attempted and are reported as such. Default {@code false} tries
+     * every member, so the others still push. Either way a failed push
+     * fails the goal, after its report is written
+     * (IKE-Network/ike-issues#1467). {@link WsSyncMojo} sets this to
+     * {@code true} so a non-fast-forward leaves the workspace in a known
+     * state for the user to resolve.
      */
     @Parameter(property = "failFast", defaultValue = "false")
     boolean failFast;
@@ -82,16 +89,21 @@ public class PushMojo extends AbstractWorkspaceMojo {
         getLog().info("");
 
         List<PushRow> rows = new ArrayList<>();
+        boolean stopped = false;
         for (WorkingSet.Member member : workingSet.members()) {
             File dir = member.directory().toFile();
+            String label = workingSet.isWorkspace()
+                    && member.directory().equals(workingSet.root())
+                    ? "workspace root" : member.name();
             if (!new File(dir, ".git").exists()) {
                 getLog().debug(member.name() + " — not cloned, skipping");
                 rows.add(PushRow.notCloned(member.name()));
                 continue;
             }
-            String label = workingSet.isWorkspace()
-                    && member.directory().equals(workingSet.root())
-                    ? "workspace root" : member.name();
+            if (stopped) {
+                rows.add(PushRow.notAttempted(label));
+                continue;
+            }
             if (featureBranch != null) {
                 String current = VcsOperations.currentBranch(dir);
                 if (!featureBranch.equals(current)) {
@@ -101,15 +113,24 @@ public class PushMojo extends AbstractWorkspaceMojo {
                     continue;
                 }
             }
-            rows.add(pushOne(dir, label));
+            PushRow row = pushOne(dir, label,
+                    member.directory().equals(workingSet.root()));
+            rows.add(row);
+            if (failFast && row.outcome == Outcome.FAILED) {
+                stopped = true;
+            }
         }
 
         int pushed = (int) rows.stream().filter(r -> r.outcome == Outcome.PUSHED).count();
         int upToDate = (int) rows.stream().filter(r -> r.outcome == Outcome.UP_TO_DATE).count();
         int skipped = (int) rows.stream().filter(r -> r.outcome == Outcome.NOT_CLONED).count();
+        int noRemote = (int) rows.stream()
+                .filter(r -> r.outcome == Outcome.NO_REMOTE).count();
         int outOfScope = (int) rows.stream()
                 .filter(r -> r.outcome == Outcome.OUT_OF_SCOPE).count();
         int failed = (int) rows.stream().filter(r -> r.outcome == Outcome.FAILED).count();
+        int notAttempted = (int) rows.stream()
+                .filter(r -> r.outcome == Outcome.NOT_ATTEMPTED).count();
         int uncommitted = (int) rows.stream().filter(r -> r.uncommittedWorkLeft).count();
 
         getLog().info("");
@@ -117,6 +138,10 @@ public class PushMojo extends AbstractWorkspaceMojo {
         summary.append(pushed).append(" pushed");
         if (upToDate > 0) summary.append(", ").append(upToDate).append(" up-to-date");
         if (skipped > 0) summary.append(", ").append(skipped).append(" skipped");
+        if (noRemote > 0) {
+            summary.append(", ").append(noRemote).append(" without '")
+                    .append(remote).append("' remote");
+        }
         if (outOfScope > 0) {
             summary.append(", ").append(outOfScope)
                     .append(" not on feature branch");
@@ -126,19 +151,110 @@ public class PushMojo extends AbstractWorkspaceMojo {
                     .append(" with uncommitted changes");
         }
         if (failed > 0) summary.append(", ").append(failed).append(" failed");
+        if (notAttempted > 0) {
+            summary.append(", ").append(notAttempted)
+                    .append(" not attempted");
+        }
         getLog().info("  Done: " + summary);
         getLog().info("");
 
+        String report = buildPushReport(rows, summary.toString());
         if (failed > 0) {
-            getLog().warn("  Some pushes failed — check output above for details.");
-            if (failFast) {
-                // failFast hard-fails inside pushOne already; defensive guard.
-                throw new MojoException(failed + " push(es) failed.");
-            }
+            // #1467: every member has had its push (or, under failFast, the
+            // walk stopped at the first failure). A failed push must fail
+            // the goal — a script checking the exit code would otherwise
+            // take it as pushed — and the report is written first, so the
+            // on-disk ws:push report is this run's (#935).
+            List<PushRow> failures = rows.stream()
+                    .filter(r -> r.outcome == Outcome.FAILED).toList();
+            int attempted = pushed + upToDate + failed;
+            String banner = "> ⚠️ **Push failed** — " + failed + " of "
+                    + attempted + " repositor" + (attempted == 1 ? "y" : "ies")
+                    + " failed to push"
+                    + (notAttempted > 0 ? "; " + notAttempted
+                        + " not attempted (`-DfailFast`)" : "")
+                    + ". The goal failed; see **Failures** below.\n\n";
+            throw new WorkspaceReportException(
+                    failureMessage(failures, attempted, rows),
+                    new WorkspaceReportSpec(WsGoal.PUSH, banner + report));
         }
 
-        return new WorkspaceReportSpec(WsGoal.PUSH,
-                buildPushReport(rows, summary.toString()));
+        return new WorkspaceReportSpec(WsGoal.PUSH, report);
+    }
+
+    /**
+     * The goal's failure message: each repository whose push failed, with
+     * git's reason, then the commands to retry them by hand, and — under
+     * {@code -DfailFast} — the members the goal did not get to.
+     *
+     * @param failures  the failed rows, in push order
+     * @param attempted how many members a push was attempted for
+     * @param rows      every row, for the not-attempted members
+     * @return the message Maven shows as the build error
+     */
+    private String failureMessage(List<PushRow> failures, int attempted,
+                                  List<PushRow> rows) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(WsGoal.PUSH.qualified()).append(": ")
+                .append(failures.size()).append(" of ").append(attempted)
+                .append(attempted == 1 ? " repository" : " repositories")
+                .append(" failed to push:");
+        for (PushRow r : failures) {
+            sb.append("\n  ✗ ").append(r.label)
+                    .append(onBranch(r.branch)).append(": ")
+                    .append(pushFailureCause(r.failureMessage));
+        }
+        List<String> notAttempted = rows.stream()
+                .filter(r -> r.outcome == Outcome.NOT_ATTEMPTED)
+                .map(PushRow::label).toList();
+        if (!notAttempted.isEmpty()) {
+            sb.append("\n  Stopped at the first failure (-DfailFast); not attempted: ")
+                    .append(String.join(", ", notAttempted));
+        }
+        sb.append("\nRetry once the cause is fixed:");
+        for (PushRow r : failures) {
+            sb.append("\n  ").append(r.retryCommand);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * {@code " (main)"} for a repository's branch, or nothing when it has
+     * none to name (detached, or unreadable).
+     *
+     * @param branch the branch, as the row recorded it
+     * @return the branch in parentheses, with a leading space, or empty
+     */
+    static String onBranch(String branch) {
+        return branch == null || branch.isBlank() || "?".equals(branch)
+                || "—".equals(branch) ? "" : " (" + branch + ")";
+    }
+
+    /**
+     * Why a push failed, in a line: git's own {@code remote:},
+     * {@code fatal:}, {@code error:} and {@code ! [rejected]} lines from
+     * the failure output (its {@code hint:} lines left out), else the
+     * output's first line.
+     *
+     * @param message a push failure's message, git's output included
+     * @return the reason, on one line
+     */
+    static String pushFailureCause(String message) {
+        if (message == null || message.isBlank()) {
+            return "push failed";
+        }
+        List<String> reasons = message.lines()
+                .map(String::strip)
+                .filter(l -> l.startsWith("remote:") || l.startsWith("fatal:")
+                        || l.startsWith("error:") || l.startsWith("!"))
+                .map(l -> l.replaceAll("\\s+", " "))
+                .filter(l -> !"remote:".equals(l))
+                .distinct()
+                .limit(3)
+                .toList();
+        return reasons.isEmpty()
+                ? message.lines().findFirst().orElse(message).strip()
+                : String.join("; ", reasons);
     }
 
     /**
@@ -146,15 +262,17 @@ public class PushMojo extends AbstractWorkspaceMojo {
      * an audit-quality row in the markdown report (#540): old/new SHA
      * range, commit count + subjects, remote URL, and any failure
      * message and retry command. Per-subproject failures are
-     * captured into the row rather than thrown, unless
-     * {@code failFast=true}.
+     * captured into the row rather than thrown; {@link #runGoal()} fails
+     * the goal once the walk is over (IKE-Network/ike-issues#1467).
      *
      * @param dir   git directory to push
-     * @param label name to use in the report ("workspace root" or
-     *              subproject name)
+     * @param label  name to use in the report ("workspace root" or
+     *               subproject name)
+     * @param atRoot whether {@code dir} is the working set's root (the
+     *               workspace root, or a working set of one's repository)
      * @return populated {@link PushRow}
      */
-    private PushRow pushOne(File dir, String label) {
+    private PushRow pushOne(File dir, String label, boolean atRoot) {
         String branch;
         try {
             branch = VcsOperations.currentBranch(dir);
@@ -163,6 +281,15 @@ public class PushMojo extends AbstractWorkspaceMojo {
                     + e.getMessage());
             return PushRow.failure(label, "?", null, e.getMessage(),
                     "git push " + remote, null);
+        }
+
+        // A repository with no such remote has nothing to push to: local
+        // only, reported but not failed — as the finish's push phase does
+        // (ike-issues#858). A remote that exists but refuses is a failure.
+        if (!network.ike.plugin.ReleaseSupport.hasRemote(dir, remote)) {
+            getLog().info(Ansi.yellow("  ⚠ ") + label + " — no '" + remote
+                    + "' remote; local only, not pushed");
+            return PushRow.noRemote(label, branch);
         }
 
         String bridgeNote = null;
@@ -239,11 +366,7 @@ public class PushMojo extends AbstractWorkspaceMojo {
             return PushRow.pushed(label, branch, preRemote.orElse(null),
                     preHead, commitCount, subjectsToPush, url, uncommitted, bridgeNote);
         } catch (MojoException e) {
-            String retry = buildRetryCommand(label, branch);
-            if (failFast) {
-                throw new MojoException("push failed at " + label + ": "
-                        + e.getMessage(), e);
-            }
+            String retry = buildRetryCommand(label, branch, atRoot);
             getLog().warn(Ansi.red("  ✗ ") + label + " — " + e.getMessage());
             return PushRow.failure(label, branch, null, e.getMessage(), retry, bridgeNote);
         }
@@ -251,12 +374,14 @@ public class PushMojo extends AbstractWorkspaceMojo {
 
     /**
      * Compose a copy-pasteable retry command for the per-subproject
-     * failure section. {@code workspace root} resolves to the root
-     * directory; subprojects get a {@code cd} prefix so the user can
-     * paste from anywhere under the workspace.
+     * failure section. The working set's root — the workspace root, or
+     * the one repository of a working set of one — is where the goal
+     * runs, so its command is plain; subprojects get a {@code cd} prefix
+     * so the user can paste from the workspace root.
      */
-    private String buildRetryCommand(String label, String branch) {
-        if ("workspace root".equals(label)) {
+    private String buildRetryCommand(String label, String branch,
+                                     boolean atRoot) {
+        if (atRoot) {
             return "git push " + remote + " " + branch;
         }
         return "(cd " + label + " && git push " + remote + " " + branch + ")";
@@ -328,8 +453,11 @@ public class PushMojo extends AbstractWorkspaceMojo {
                 case PUSHED -> "✓ pushed";
                 case UP_TO_DATE -> "= up-to-date";
                 case NOT_CLONED -> "not cloned";
+                case NO_REMOTE -> "· no `" + remote + "` remote — local only";
                 case OUT_OF_SCOPE -> "· not on feature branch";
                 case FAILED -> "✗ failed";
+                case NOT_ATTEMPTED -> "· not attempted (`-DfailFast` stopped "
+                        + "at the first failure)";
             };
             if (r.uncommittedWorkLeft) {
                 status += " (uncommitted changes left behind)";
@@ -395,7 +523,8 @@ public class PushMojo extends AbstractWorkspaceMojo {
     }
 
     /** Outcome state for a single subproject's push attempt. */
-    enum Outcome {PUSHED, UP_TO_DATE, NOT_CLONED, OUT_OF_SCOPE, FAILED}
+    enum Outcome {PUSHED, UP_TO_DATE, NOT_CLONED, NO_REMOTE, OUT_OF_SCOPE,
+        FAILED, NOT_ATTEMPTED}
 
     /**
      * One row of per-subproject push detail. Capture-once, render-many:
@@ -442,6 +571,24 @@ public class PushMojo extends AbstractWorkspaceMojo {
          */
         static PushRow outOfScope(String label, String branch) {
             return new PushRow(label, branch, Outcome.OUT_OF_SCOPE, null, null,
+                    0, List.of(), "—", false, null, null, null);
+        }
+
+        /**
+         * A repository with no remote of the name pushed to: local only,
+         * nothing to push to — reported, not failed.
+         */
+        static PushRow noRemote(String label, String branch) {
+            return new PushRow(label, branch, Outcome.NO_REMOTE, null, null,
+                    0, List.of(), "—", false, null, null, null);
+        }
+
+        /**
+         * A member the goal did not get to: {@code -DfailFast} stopped the
+         * walk at an earlier member's failed push.
+         */
+        static PushRow notAttempted(String label) {
+            return new PushRow(label, "—", Outcome.NOT_ATTEMPTED, null, null,
                     0, List.of(), "—", false, null, null, null);
         }
 

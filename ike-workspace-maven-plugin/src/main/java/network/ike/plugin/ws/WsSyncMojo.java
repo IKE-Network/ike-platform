@@ -29,6 +29,10 @@ import java.util.Set;
  * Syncthing + independent-{@code .git} architecture where each machine
  * evolves its local main ref independently. See ike-issues#284.
  *
+ * <p>A failed pull in any repository stops the sync after the pull half:
+ * main is not refreshed and nothing is pushed, and the goal fails, naming
+ * the repository, after writing its report (IKE-Network/ike-issues#1467).
+ *
  * <p>The push half runs in fail-fast mode: a non-fast-forward (or any
  * other push failure) halts the goal with a clear error rather than
  * reporting partial success and continuing. This keeps the workspace
@@ -101,6 +105,8 @@ public class WsSyncMojo extends AbstractWorkspaceMojo {
 
         String pullPhaseBody = null;
         String pushPhaseBody = null;
+        boolean pullFailed = false;
+        String pullFailureMessage = null;
         boolean pushFailed = false;
         String pushFailureMessage = null;
 
@@ -108,18 +114,31 @@ public class WsSyncMojo extends AbstractWorkspaceMojo {
             PullWorkspaceMojo pull = new PullWorkspaceMojo();
             pull.setLog(getLog());
             pull.manifest = this.manifest;
-            pull.execute();
+            boolean pullReportWritten = true;
+            try {
+                pull.execute();
+            } catch (MojoException e) {
+                // #1467: a failed pull stops the sync here — no
+                // refresh-main, no push — and fails it once the sync
+                // report is written. Only a WorkspaceReportException
+                // wrote this run's ws:pull report; after any other
+                // failure the file on disk is a previous run's.
+                pullFailed = true;
+                pullFailureMessage = e.getMessage();
+                pullReportWritten = e instanceof WorkspaceReportException;
+            }
             // The child mojo wrote its own ws:pull.md report — read it
             // back so the sync report can inline the per-subproject
             // detail (#542). Failing to read is non-fatal: the child
             // report still exists on disk for the user to inspect.
-            pullPhaseBody = readChildReport(WsGoal.PULL);
+            pullPhaseBody = pullReportWritten
+                    ? readChildReport(WsGoal.PULL) : null;
 
             // Refresh local main from origin/main between pull and push,
             // so a feature-branch sync also keeps main coherent. Skipped
             // on push-only, where the user has explicitly opted out of
             // any pull-side work. See ike-issues#284.
-            if (isWorkspaceMode()) {
+            if (!pullFailed && isWorkspaceMode()) {
                 WorkspaceGraph graph = loadGraph();
                 File root = workspaceRoot();
                 Set<String> targets = graph.manifest().subprojects().keySet();
@@ -129,26 +148,30 @@ public class WsSyncMojo extends AbstractWorkspaceMojo {
             }
         }
 
-        if (!pullOnly) {
+        if (!pullOnly && !pullFailed) {
             PushMojo push = new PushMojo();
             push.setLog(getLog());
             push.manifest = this.manifest;
             push.remote = this.remote;
             push.failFast = true;
+            boolean pushReportWritten = true;
             try {
                 push.execute();
             } catch (MojoException e) {
-                // failFast=true means the push half hard-fails on any
+                // failFast=true means the push half stops at the first
                 // subproject error. We still want to emit a sync report
                 // that surfaces what happened on the pull side and the
                 // push failure message, so we capture and rethrow after
                 // writing.
                 pushFailed = true;
                 pushFailureMessage = e.getMessage();
+                pushReportWritten = e instanceof WorkspaceReportException;
             }
-            // Try to read the push report even when the push failed —
-            // the child mojo writes its report before any throw.
-            pushPhaseBody = readChildReport(WsGoal.PUSH);
+            // Read the push report even when the push failed: a failed
+            // push writes its report before it throws (#1467); any other
+            // failure leaves a previous run's file, which is not read.
+            pushPhaseBody = pushReportWritten
+                    ? readChildReport(WsGoal.PUSH) : null;
         }
 
         // PostMutationSync re-derives workspace.yaml depends-on from POM
@@ -159,32 +182,40 @@ public class WsSyncMojo extends AbstractWorkspaceMojo {
         // fail, push the root again so the re-derived manifest reaches
         // origin in the same sync rather than waiting for the next one
         // (#774).
-        if (isWorkspaceMode()) {
+        if (isWorkspaceMode() && !pullFailed) {
             File root = workspaceRoot();
             boolean manifestCommitted =
                     PostMutationSync.refresh(root, getLog());
             if (manifestCommitted && !pullOnly && !pushFailed) {
-                VcsOperations.pushSafe(root, getLog(), remote,
-                        VcsOperations.currentBranch(root));
+                // #1467: this push is part of the sync — its failure
+                // leaves the root's manifest commit local only, and fails
+                // the sync like any other push failure.
+                String branch = VcsOperations.currentBranch(root);
+                try {
+                    VcsOperations.push(root, getLog(), remote, branch);
+                } catch (MojoException e) {
+                    pushFailed = true;
+                    pushFailureMessage = WsGoal.SYNC.qualified()
+                            + ": workspace root — push of the re-derived "
+                            + "workspace.yaml commit failed: "
+                            + PushMojo.pushFailureCause(e.getMessage())
+                            + "\nRetry once the cause is fixed:\n  git push "
+                            + remote + " " + branch;
+                }
             }
         }
 
         String body = buildSyncReport(pullPhaseBody, pushPhaseBody,
+                pullFailed, pullFailureMessage,
                 pushFailed, pushFailureMessage);
 
-        if (pushFailed) {
-            // Re-throw so the build reflects the failure — the report
-            // body is written by AbstractWorkspaceMojo.execute() only
-            // on success. Emit the sync report manually first so the
-            // user still has the combined audit trail.
-            try {
-                WorkspaceReport.write(resolveWorkingSet().root(),
-                        WsGoal.SYNC.qualified(), body, getLog());
-            } catch (MojoException writeException) {
-                getLog().debug("Could not write sync report on failure: "
-                        + writeException.getMessage());
-            }
-            throw new MojoException(pushFailureMessage);
+        if (pullFailed || pushFailed) {
+            // Fail the build, writing the combined sync report first
+            // (WorkspaceReportException, #935) so the user still has the
+            // audit trail of what each half did.
+            throw new WorkspaceReportException(
+                    pullFailed ? pullFailureMessage : pushFailureMessage,
+                    new WorkspaceReportSpec(WsGoal.SYNC, body));
         }
 
         return new WorkspaceReportSpec(WsGoal.SYNC, body);
@@ -218,14 +249,30 @@ public class WsSyncMojo extends AbstractWorkspaceMojo {
      * absorbed into a one-line summary.
      */
     private String buildSyncReport(String pullBody, String pushBody,
+                                    boolean pullFailed,
+                                    String pullFailureMessage,
                                     boolean pushFailed,
                                     String pushFailureMessage) {
         StringBuilder out = new StringBuilder();
+
+        if (pullFailed || pushFailed) {
+            out.append("> ⚠️ **Sync failed** — the ")
+                    .append(pullFailed ? "pull" : "push")
+                    .append(" half failed")
+                    .append(pullFailed ? "; main was not refreshed and "
+                            + "nothing was pushed" : "")
+                    .append(". The goal failed.\n\n");
+        }
 
         if (pushOnly) {
             out.append("## Pull phase\n\n_skipped (`-DpushOnly`)_\n\n");
         } else {
             out.append("## Pull phase\n\n");
+            if (pullFailed) {
+                out.append("**Pull failed**\n\n```\n")
+                        .append(pullFailureMessage)
+                        .append("\n```\n\n");
+            }
             out.append(stripChildHeader(pullBody,
                     "_ws:pull.md not available — see the workspace root for the child report._"));
             out.append("\n\n");
@@ -233,12 +280,14 @@ public class WsSyncMojo extends AbstractWorkspaceMojo {
 
         if (pullOnly) {
             out.append("## Push phase\n\n_skipped (`-DpullOnly`)_\n\n");
+        } else if (pullFailed) {
+            out.append("## Push phase\n\n_skipped — the pull failed_\n\n");
         } else {
             out.append("## Push phase\n\n");
             if (pushFailed) {
-                out.append("**Push failed** — `")
+                out.append("**Push failed**\n\n```\n")
                         .append(pushFailureMessage)
-                        .append("`\n\n");
+                        .append("\n```\n\n");
             }
             out.append(stripChildHeader(pushBody,
                     "_ws:push.md not available — see the workspace root for the child report._"));

@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Regression tests for IKE-Network/ike-issues#540 — {@code ws:push}
@@ -160,7 +161,12 @@ class PushMojoReportTest {
         setField(mojo, "manifest", tempDir.resolve("workspace.yaml").toFile(),
                 AbstractWorkspaceMojo.class);
         setField(mojo, "remote", "origin");
-        mojo.execute();
+        // #1467: a failed push fails the goal, naming the repository —
+        // after its report is written.
+        assertThatThrownBy(mojo::execute)
+                .isInstanceOf(WorkspaceReportException.class)
+                .hasMessageContaining("lib-a (main)")
+                .hasMessageContaining("(cd lib-a && git push origin main)");
 
         String report = readReport("push");
         // Failures section appears and includes a copy-pasteable

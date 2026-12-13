@@ -159,8 +159,14 @@ class PullKeepsMergesTest {
         Files.writeString(readme, "edited, not committed\n",
                 StandardCharsets.UTF_8);
 
-        String report = pullBare(repo);
+        WorkspaceReportException failure = pullBareFailing(repo);
+        String report = failure.report().content();
 
+        assertThat(failure.getMessage())
+                .as("the goal fails, naming the repository (#1467)")
+                .contains("1 of 1 repository failed to pull")
+                .contains("repo (main)")
+                .contains("conflict in pom.xml");
         assertNotMidOperation(repo);
         assertThat(capture(repo, "git", "branch", "--show-current"))
                 .as("not left detached").isEqualTo("main");
@@ -172,6 +178,7 @@ class PullKeepsMergesTest {
                 .as("WIP restored after the abort")
                 .isEqualTo("edited, not committed\n");
         assertThat(report)
+                .contains("**Pull failed**")
                 .contains("✗ failed")
                 .contains("**repo**")
                 .contains("conflict in pom.xml")
@@ -222,8 +229,12 @@ class PullKeepsMergesTest {
         assertThat(execExit(repo, "git", "rebase")).isNotZero();
         advanceUpstream("repo", "CHANGES.md", "news\n", "Upstream news");
 
-        String report = pullBare(repo);
+        WorkspaceReportException failure = pullBareFailing(repo);
+        String report = failure.report().content();
 
+        assertThat(failure.getMessage())
+                .as("the goal fails, naming the repository (#1467)")
+                .contains("✗ repo: repo is mid-rebase");
         assertThat(Files.exists(repo.resolve(".git").resolve("rebase-merge")))
                 .as("a rebase this goal did not start is not aborted by it")
                 .isTrue();
@@ -375,6 +386,21 @@ class PullKeepsMergesTest {
         System.setProperty("user.dir", repo.toAbsolutePath().toString());
         PullWorkspaceMojo mojo = TestLog.createMojo(PullWorkspaceMojo.class);
         return mojo.runGoal().content();
+    }
+
+    /**
+     * Run {@code ws:pull} on a working set of one whose pull fails; returns
+     * the failure, which carries the report the goal writes before it fails
+     * (IKE-Network/ike-issues#1467).
+     */
+    private WorkspaceReportException pullBareFailing(Path repo) {
+        System.setProperty("user.dir", repo.toAbsolutePath().toString());
+        PullWorkspaceMojo mojo = TestLog.createMojo(PullWorkspaceMojo.class);
+        Throwable thrown = org.assertj.core.api.Assertions.catchThrowable(
+                mojo::runGoal);
+        assertThat(thrown).as("a failed pull fails the goal")
+                .isInstanceOf(WorkspaceReportException.class);
+        return (WorkspaceReportException) thrown;
     }
 
     private static void assertNotMidOperation(Path repo) {

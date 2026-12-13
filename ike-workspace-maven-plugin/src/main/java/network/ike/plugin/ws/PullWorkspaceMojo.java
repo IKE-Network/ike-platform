@@ -40,6 +40,12 @@ import java.util.Set;
  * A pull that stops is aborted, so a repository is never left
  * mid-rebase; the report names it and the conflicting files.
  *
+ * <p>When any repository's pull failed — stopped and aborted, refused
+ * because the repository is mid-rebase or mid-merge, or a failed fetch —
+ * the goal fails once every repository has been tried, naming each one,
+ * after writing its report (IKE-Network/ike-issues#1467). A repository
+ * with no upstream is reported, not failed.
+ *
  * <p><strong>Single repo (no {@code workspace.yaml})</strong>: operates on
  * the current repository only — a working set of one — pulling its tracked
  * branch the same way. The scope is resolved via
@@ -115,7 +121,7 @@ public class PullWorkspaceMojo extends AbstractWorkspaceMojo {
 
         WorkspaceReportSpec spec = pullReport(rows);
         PostMutationSync.refresh(root, getLog());
-        return spec;
+        return failOnFailedPulls(rows, spec);
     }
 
     /**
@@ -136,7 +142,50 @@ public class PullWorkspaceMojo extends AbstractWorkspaceMojo {
             throw new MojoException("ws:pull: " + dir
                     + " is not a git repository.");
         }
-        return pullReport(List.of(pullStashed(dir, name, true)));
+        List<PullRow> rows = List.of(pullStashed(dir, name, true));
+        return failOnFailedPulls(rows, pullReport(rows));
+    }
+
+    /**
+     * Fail the goal when any repository's pull failed, once every
+     * repository has been tried (IKE-Network/ike-issues#1467): the report
+     * is written first, with a failure banner, and the failure names each
+     * repository and why, so a script checking the exit code never takes a
+     * failed pull as pulled. A repository with no upstream is advisory and
+     * does not fail the goal.
+     *
+     * @param rows the per-repository pull outcomes
+     * @param spec the pull report
+     * @return {@code spec}, when no pull failed
+     * @throws WorkspaceReportException when any pull failed
+     */
+    private WorkspaceReportSpec failOnFailedPulls(List<PullRow> rows,
+                                                  WorkspaceReportSpec spec) {
+        List<PullRow> failures = rows.stream()
+                .filter(r -> r.outcome == Outcome.FAILED).toList();
+        if (failures.isEmpty()) {
+            return spec;
+        }
+        int attempted = (int) rows.stream()
+                .filter(r -> r.outcome != Outcome.NOT_CLONED).count();
+        String counted = failures.size() + " of " + attempted
+                + (attempted == 1 ? " repository" : " repositories");
+        StringBuilder message = new StringBuilder(WsGoal.PULL.qualified())
+                .append(": ").append(counted).append(" failed to pull:");
+        for (PullRow r : failures) {
+            message.append("\n  ✗ ").append(r.label)
+                    .append(PushMojo.onBranch(r.branch)).append(": ")
+                    .append(firstLine(r.failureMessage));
+        }
+        message.append("\nEach was left where it was. To pull one by hand:");
+        for (PullRow r : failures) {
+            message.append("\n  ").append(r.retryCommand);
+        }
+        String banner = "> ⚠️ **Pull failed** — " + counted
+                + " failed to pull. The goal failed; see **Failures** "
+                + "below.\n\n";
+        throw new WorkspaceReportException(message.toString(),
+                new WorkspaceReportSpec(spec.goal(), banner + spec.content()));
     }
 
     /**
@@ -220,10 +269,6 @@ public class PullWorkspaceMojo extends AbstractWorkspaceMojo {
         if (failed > 0) summary.append(", ").append(failed).append(" failed");
         getLog().info("  Done: " + summary);
         getLog().info("");
-
-        if (failed > 0) {
-            getLog().warn("  Some pulls failed — check output above for details.");
-        }
 
         return new WorkspaceReportSpec(WsGoal.PULL,
                 buildPullReport(rows, summary.toString()));

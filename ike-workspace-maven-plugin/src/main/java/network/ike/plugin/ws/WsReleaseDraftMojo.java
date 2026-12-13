@@ -526,7 +526,8 @@ public class WsReleaseDraftMojo extends AbstractWorkspaceMojo {
         // an assembly problem (missing root POM, underivable version)
         // becomes a report line, because a draft is a preview; the
         // publish assembles strictly and fails fast.
-        String mvnLauncher = findMvn(root);
+        List<String> mvnLauncher = childMaven().command(findMvn(root),
+                List.of());
 
         if (draft) {
             getLog().info("");
@@ -1972,11 +1973,12 @@ public class WsReleaseDraftMojo extends AbstractWorkspaceMojo {
      * {@code pushRelease}, since a preview never pushes.
      *
      * @param mvn the resolved Maven executable
-     * @return the full command, ready for {@link ReleaseSupport#exec}
+     * @return the full command, ready for {@link ReleaseSupport#exec}:
+     *         the executable, the caller's settings
+     *         (IKE-Network/ike-issues#1469), then the goal
      */
     String[] draftCommand(String mvn) {
-        List<String> cmd = new ArrayList<>();
-        cmd.add(mvn);
+        List<String> cmd = childMaven().command(mvn, List.of());
         cmd.add("ike:release-draft");
         if (ignoreWarnings) {
             cmd.add("-Dike.release.ignoreWarnings=true");
@@ -2001,11 +2003,12 @@ public class WsReleaseDraftMojo extends AbstractWorkspaceMojo {
      *
      * @param mvn the resolved Maven executable
      * @param extra any goal-specific arguments to append
-     * @return the full command, ready for {@link ReleaseSupport#exec}
+     * @return the full command, ready for {@link ReleaseSupport#exec}:
+     *         the executable, the caller's settings
+     *         (IKE-Network/ike-issues#1469), then the goal
      */
     String[] releaseCommand(String mvn, String... extra) {
-        List<String> cmd = new ArrayList<>();
-        cmd.add(mvn);
+        List<String> cmd = childMaven().command(mvn, List.of());
         cmd.add("ike:release-publish");
         cmd.add("-DpushRelease=" + push);
         if (ignoreWarnings) {

@@ -1,6 +1,9 @@
 package network.ike.plugin.ws;
 
+import network.ike.plugin.ChildMaven;
 import org.junit.jupiter.api.Test;
+
+import java.nio.file.Path;
 
 import java.util.List;
 
@@ -30,7 +33,7 @@ class WsScaffoldArgsTest {
         // so ike-parent's unpack-scaffold-templates execution
         // populates target/scaffold.
         List<String> args = WsScaffoldDraftMojo.buildScaffoldArgs(
-                MVN, DRAFT_GOAL, false, false, false);
+                MVN, ChildMaven.NONE, DRAFT_GOAL, false, false, false);
 
         int validateIdx = args.indexOf("validate");
         int goalIdx = args.indexOf(DRAFT_GOAL);
@@ -45,7 +48,7 @@ class WsScaffoldArgsTest {
         // #440 + #418: workspace owns <parent>; skip-parent must
         // travel to every per-subproject invocation in every mode.
         List<String> args = WsScaffoldDraftMojo.buildScaffoldArgs(
-                MVN, DRAFT_GOAL, false, false, false);
+                MVN, ChildMaven.NONE, DRAFT_GOAL, false, false, false);
 
         assertThat(args)
                 .as("draft mode must forward skip-parent (#440)")
@@ -63,7 +66,7 @@ class WsScaffoldArgsTest {
         // against the stale baked `foundation:` pin and emit a
         // "downgrade" arrow.
         List<String> args = WsScaffoldDraftMojo.buildScaffoldArgs(
-                MVN, PUBLISH_GOAL, true, false, false);
+                MVN, ChildMaven.NONE, PUBLISH_GOAL, true, false, false);
 
         assertThat(args)
                 .as("publish mode without apply-foundation must still skip-parent (#440)")
@@ -76,7 +79,7 @@ class WsScaffoldArgsTest {
     @Test
     void publishMode_withApplyFoundation_setsApplyAndSkipParent() {
         List<String> args = WsScaffoldDraftMojo.buildScaffoldArgs(
-                MVN, PUBLISH_GOAL, true, true, false);
+                MVN, ChildMaven.NONE, PUBLISH_GOAL, true, true, false);
 
         assertThat(args)
                 .contains("-Dike.scaffold.skip-parent=true")
@@ -89,12 +92,12 @@ class WsScaffoldArgsTest {
         // resolve-foundation only travels when apply-foundation is set;
         // otherwise the inner publish wouldn't act on it.
         List<String> withApply = WsScaffoldDraftMojo.buildScaffoldArgs(
-                MVN, PUBLISH_GOAL, true, true, true);
+                MVN, ChildMaven.NONE, PUBLISH_GOAL, true, true, true);
         assertThat(withApply)
                 .contains("-Dike.scaffold.resolve-foundation=true");
 
         List<String> withoutApply = WsScaffoldDraftMojo.buildScaffoldArgs(
-                MVN, PUBLISH_GOAL, true, false, true);
+                MVN, ChildMaven.NONE, PUBLISH_GOAL, true, false, true);
         assertThat(withoutApply)
                 .as("resolve-foundation should not fire without apply-foundation")
                 .doesNotContain("-Dike.scaffold.resolve-foundation=true");
@@ -103,9 +106,26 @@ class WsScaffoldArgsTest {
     @Test
     void firstArgIsTheMvnCommand() {
         List<String> args = WsScaffoldDraftMojo.buildScaffoldArgs(
-                MVN, DRAFT_GOAL, false, false, false);
+                MVN, ChildMaven.NONE, DRAFT_GOAL, false, false, false);
         assertThat(args.get(0))
                 .as("argv[0] must be the resolved mvn wrapper / command")
                 .isEqualTo(MVN);
+    }
+
+    @Test
+    void callersSettings_followTheMvnCommand_beforeTheGoals() {
+        // #1469: the subproject's Maven reads the settings file and
+        // local repository the workspace goal was given, not those of
+        // whichever user runs it.
+        ChildMaven caller = new ChildMaven(
+                Path.of("/ci/settings dir/settings.xml"), null, null,
+                Path.of("/ci/repo"));
+        List<String> args = WsScaffoldDraftMojo.buildScaffoldArgs(
+                MVN, caller, DRAFT_GOAL, false, false, false);
+
+        assertThat(args).startsWith(MVN,
+                "-s", "/ci/settings dir/settings.xml",
+                "-Dmaven.repo.local=/ci/repo",
+                "validate", DRAFT_GOAL);
     }
 }

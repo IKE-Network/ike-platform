@@ -1,5 +1,6 @@
 package network.ike.plugin.ws;
 
+import network.ike.plugin.ChildMaven;
 import network.ike.plugin.ReleaseSupport;
 import network.ike.plugin.support.GoalReportBuilder;
 import network.ike.plugin.ws.reconcile.DriftReport;
@@ -137,7 +138,7 @@ public class WsScaffoldDraftMojo extends AbstractWorkspaceMojo {
         // (below) already covers it.
         WorkspaceVerifier verifier = new WorkspaceVerifier(getLog(), graph, root,
                 resolveManifest(), false /* checkConvergence */,
-                isWorkspaceMode());
+                isWorkspaceMode(), childMaven());
         verifier.runAllChecks();
         report.paragraph("Workspace verification ran — see the console "
                 + "output for the full check list.");
@@ -331,8 +332,8 @@ public class WsScaffoldDraftMojo extends AbstractWorkspaceMojo {
     List<String> bareScaffoldArgs(File repo) {
         String mvn = WsReleaseDraftMojo.resolveMvnCommand(repo);
         String goal = publish ? "ike:scaffold-publish" : "ike:scaffold-draft";
-        return buildScaffoldArgs(mvn, goal, publish, applyFoundation,
-                resolveFoundation);
+        return buildScaffoldArgs(mvn, childMaven(), goal, publish,
+                applyFoundation, resolveFoundation);
     }
 
     /**
@@ -351,7 +352,7 @@ public class WsScaffoldDraftMojo extends AbstractWorkspaceMojo {
     private void runScaffoldInSubproject(File subDir, String goal)
             throws MojoException {
         String mvn = WsReleaseDraftMojo.resolveMvnCommand(subDir);
-        List<String> args = buildScaffoldArgs(mvn, goal,
+        List<String> args = buildScaffoldArgs(mvn, childMaven(), goal,
                 publish, applyFoundation, resolveFoundation);
         ReleaseSupport.exec(subDir, getLog(), args.toArray(new String[0]));
     }
@@ -381,6 +382,9 @@ public class WsScaffoldDraftMojo extends AbstractWorkspaceMojo {
      *
      * @param mvn                wrapper or {@code mvn} command resolved
      *                           for this subproject
+     * @param childMaven         the caller's settings, placed right
+     *                           after {@code mvn}
+     *                           (IKE-Network/ike-issues#1469)
      * @param goal               the ike-prefixed scaffold goal
      *                           ({@code ike:scaffold-draft} or
      *                           {@code ike:scaffold-publish})
@@ -393,16 +397,13 @@ public class WsScaffoldDraftMojo extends AbstractWorkspaceMojo {
      * @return mutable {@link List} of argv strings, beginning with
      *         {@code mvn}
      */
-    static List<String> buildScaffoldArgs(String mvn, String goal,
+    static List<String> buildScaffoldArgs(String mvn, ChildMaven childMaven,
+                                           String goal,
                                            boolean publish,
                                            boolean applyFoundation,
                                            boolean resolveFoundation) {
-        List<String> args = new ArrayList<>();
-        args.add(mvn);
-        args.add("validate");
-        args.add(goal);
-        args.add("-B");
-        args.add("-Dike.scaffold.skip-parent=true");
+        List<String> args = childMaven.command(mvn, List.of(
+                "validate", goal, "-B", "-Dike.scaffold.skip-parent=true"));
         if (publish && applyFoundation) {
             args.add("-Dike.scaffold.apply-foundation=true");
             if (resolveFoundation) {
@@ -452,7 +453,7 @@ public class WsScaffoldDraftMojo extends AbstractWorkspaceMojo {
             getLog().info("  Installing reconciled BOM/parent: " + name);
             String mvn = WsReleaseDraftMojo.resolveMvnCommand(subDir);
             ReleaseSupport.exec(subDir, getLog(),
-                    mvn, "install", "-N", "-B");
+                    childMaven().command(mvn, "install", "-N", "-B"));
             installed.add(name);
         }
         if (!installed.isEmpty()) {

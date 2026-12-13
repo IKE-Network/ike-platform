@@ -190,8 +190,7 @@ public class FeatureStartSiblingPublishMojo extends AbstractWorkspaceMojo {
         getLog().info("");
         getLog().info("  Verifying the sibling reactor builds (" + verifyGoals
                 + ") ...");
-        List<String> cmd = new ArrayList<>();
-        cmd.add(mvn);
+        List<String> cmd = childMaven().command(mvn, List.of());
         for (String token : verifyGoals.split("\\s+")) {
             if (!token.isBlank()) {
                 cmd.add(token);

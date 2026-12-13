@@ -1,5 +1,6 @@
 package network.ike.plugin.ws;
 
+import network.ike.plugin.ChildMaven;
 import network.ike.workspace.ReleaseRecord;
 import network.ike.workspace.ReleaseRecordFile;
 import org.apache.maven.api.plugin.MojoException;
@@ -88,7 +89,7 @@ class WorkspaceReleaseMissionTest {
             throws Exception {
         WorkspaceReleaseMission mission = mission("test-mission-1");
 
-        Map<String, String> released = mission.execute("mvnw", true);
+        Map<String, String> released = mission.execute(List.of("mvnw"), true);
 
         // Released identities, root included.
         assertThat(released).containsExactly(
@@ -144,6 +145,30 @@ class WorkspaceReleaseMissionTest {
     }
 
     /**
+     * Both reactor builds run on the settings the workspace release was
+     * given: the caller's arguments sit between the executable and the
+     * release goals, so the verify and the deploy read the caller's
+     * settings file and local repository, not their user's
+     * (IKE-Network/ike-issues#1469).
+     */
+    @Test
+    void reactor_builds_run_on_the_callers_settings() {
+        ChildMaven caller = new ChildMaven(Path.of("/ci/settings.xml"),
+                null, null, Path.of("/ci/repo"));
+
+        mission("settings-mission").execute(
+                caller.command("mvnw", List.of()), true);
+
+        assertThat(ranCommands).hasSize(2);
+        assertThat(ranCommands.get(0)).startsWith(
+                "mvnw -s /ci/settings.xml -Dmaven.repo.local=/ci/repo"
+                        + " -B -ntp clean install");
+        assertThat(ranCommands.get(1)).startsWith(
+                "mvnw -s /ci/settings.xml -Dmaven.repo.local=/ci/repo"
+                        + " -B -ntp deploy");
+    }
+
+    /**
      * A multi-module member: the version pass must move the versions
      * its sub-modules spell out, not just the repository root's. This
      * is tinkar-core's real shape — a module parenting to an
@@ -187,7 +212,7 @@ class WorkspaceReleaseMissionTest {
         git(libA, "add", ".");
         git(libA, "commit", "-m", "add modules");
 
-        mission("multi-module").execute("mvnw", true);
+        mission("multi-module").execute(List.of("mvnw"), true);
 
         // Released tree: no module left behind at the old version.
         String groupAtTag = git(libA, "show", "v1.0.0:group/pom.xml");
@@ -233,7 +258,7 @@ class WorkspaceReleaseMissionTest {
         git(libA, "add", ".");
         git(libA, "commit", "-m", "add child");
 
-        mission("inheritance").execute("mvnw", true);
+        mission("inheritance").execute(List.of("mvnw"), true);
 
         String released = git(libA, "show", "v1.0.0:child/pom.xml");
 
@@ -265,7 +290,7 @@ class WorkspaceReleaseMissionTest {
      */
     @Test
     void the_tagged_manifest_pins_the_released_commits() throws Exception {
-        mission("pins").execute("mvnw", true);
+        mission("pins").execute(List.of("mvnw"), true);
 
         String manifest = git(root, "show", "v1:workspace.yaml");
         String libAReleaseSha = git(libA, "rev-parse", "v1.0.0^{commit}");
@@ -303,7 +328,7 @@ class WorkspaceReleaseMissionTest {
         String before = Files.readString(twin.toPath().resolve("pom.xml"),
                 StandardCharsets.UTF_8);
 
-        mission("boundary").execute("mvnw", true);
+        mission("boundary").execute(List.of("mvnw"), true);
 
         // Untouched: not released, not rewritten, nothing uncommitted.
         assertThat(Files.readString(twin.toPath().resolve("pom.xml"),
@@ -318,7 +343,7 @@ class WorkspaceReleaseMissionTest {
                         libA, "lib-a", "1.0.0", "1.0.0", "1.0.1-SNAPSHOT")),
                 rootRepo(), emptyPlan(), "c1", "2026-08-12",
                 ReleaseTagStyle.V_PREFIXED, new TestLog(), recorder());
-        assertThatThrownBy(() -> mission.execute("mvnw", true))
+        assertThatThrownBy(() -> mission.execute(List.of("mvnw"), true))
                 .isInstanceOf(MojoException.class)
                 .hasMessageContaining("In-flight release mission");
     }
@@ -326,7 +351,7 @@ class WorkspaceReleaseMissionTest {
     @Test
     void existing_release_tag_is_refused() throws Exception {
         git(libA, "tag", "-a", "v1.0.0", "-m", "stale");
-        assertThatThrownBy(() -> mission("c1").execute("mvnw", true))
+        assertThatThrownBy(() -> mission("c1").execute(List.of("mvnw"), true))
                 .isInstanceOf(MojoException.class)
                 .hasMessageContaining("v1.0.0 already exists");
     }
@@ -407,7 +432,7 @@ class WorkspaceReleaseMissionTest {
         // lib-b: previously released, nothing since — pure cascade.
         git(libB, "tag", "v1.9.0");
 
-        mission("notes-mission").execute("mvnw", true);
+        mission("notes-mission").execute(List.of("mvnw"), true);
 
         String notes = git(root, "show",
                 "v1:releases/release-notes-mission-notes.md");
@@ -447,7 +472,7 @@ class WorkspaceReleaseMissionTest {
         git(libA, "add", ".");
         git(libA, "commit", "-m", "Teach lib-a to fly");
 
-        mission("hoist-mission").execute("mvnw", true);
+        mission("hoist-mission").execute(List.of("mvnw"), true);
 
         String notes = git(root, "show",
                 "v1:releases/release-hoist-mission-notes.md");

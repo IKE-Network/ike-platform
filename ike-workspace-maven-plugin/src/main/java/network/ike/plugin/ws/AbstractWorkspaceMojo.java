@@ -1,5 +1,6 @@
 package network.ike.plugin.ws;
 
+import network.ike.plugin.ChildMaven;
 import network.ike.plugin.ReleaseSupport;
 
 import network.ike.workspace.Cohort;
@@ -57,6 +58,12 @@ abstract class AbstractWorkspaceMojo implements Mojo {
      * {@link network.ike.plugin.support.ScriptedIkePrompter} in tests.
      */
     private IkePrompter prompter;
+
+    /**
+     * The caller's settings for a Maven this goal starts, read once from
+     * the session by {@link #childMaven()}.
+     */
+    private ChildMaven childMaven;
 
     /**
      * Runs this goal's commands on the IKE site host (removing a finished
@@ -139,6 +146,26 @@ abstract class AbstractWorkspaceMojo implements Mojo {
      */
     protected Session getSession() {
         return session;
+    }
+
+    /**
+     * The caller's settings, for every Maven this goal starts
+     * (IKE-Network/ike-issues#1469). A child Maven is started with its
+     * goals only, so on its own it reads the settings of whichever user
+     * runs it, not the {@code -s} or {@code -Dmaven.repo.local} given
+     * here. Build each child's command with {@link ChildMaven#command}:
+     * it puts the user settings file, the installation and project
+     * settings and the local repository this Maven was given, each only
+     * when given, between the executable and the goals.
+     *
+     * @return the caller's settings; {@link ChildMaven#NONE} when no
+     *         session was injected (a mojo built in a unit test)
+     */
+    protected ChildMaven childMaven() {
+        if (childMaven == null) {
+            childMaven = ChildMaven.of(session, getLog());
+        }
+        return childMaven;
     }
 
     /**

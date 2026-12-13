@@ -50,7 +50,7 @@ class WorkspaceMojoIntegrationTest {
         network.ike.plugin.ws.verify.WorkspaceVerifier verifier = new network.ike.plugin.ws.verify.WorkspaceVerifier(
                 new TestLog(), graph,
                 manifestPath.getParent().toFile(), manifestPath,
-                false, true);
+                false, true, network.ike.plugin.ChildMaven.NONE);
 
         assertThatCode(verifier::runAllChecks).doesNotThrowAnyException();
     }

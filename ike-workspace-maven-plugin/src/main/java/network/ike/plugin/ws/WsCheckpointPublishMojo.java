@@ -13,7 +13,6 @@ import org.apache.maven.api.plugin.annotations.Mojo;
 import org.apache.maven.api.plugin.annotations.Parameter;
 
 import java.io.File;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -137,8 +136,8 @@ public class WsCheckpointPublishMojo extends WsCheckpointDraftMojo {
             // POMs but commitAlignmentSideEffects() below owns committing them
             // (and requireCleanUserState() owns the preflight). -Ddefer-commit
             // collapses align to DEFER_TO_CALLER so it does not double-commit.
-            ReleaseSupport.exec(root, getLog(), mvn,
-                    WsGoal.ALIGN_PUBLISH.qualified(), "-Ddefer-commit", "-B");
+            ReleaseSupport.exec(root, getLog(), childMaven().command(mvn,
+                    WsGoal.ALIGN_PUBLISH.qualified(), "-Ddefer-commit", "-B"));
         } catch (MojoException e) {
             getLog().warn("Auto-alignment completed with warnings: "
                     + e.getMessage());
@@ -178,8 +177,7 @@ public class WsCheckpointPublishMojo extends WsCheckpointDraftMojo {
         getLog().info("Verifying the reactor builds before tagging ("
                 + verifyGoals + ") ...");
 
-        List<String> cmd = new ArrayList<>();
-        cmd.add(mvn);
+        List<String> cmd = childMaven().command(mvn, List.of());
         for (String token : verifyGoals.split("\\s+")) {
             if (!token.isBlank()) {
                 cmd.add(token);

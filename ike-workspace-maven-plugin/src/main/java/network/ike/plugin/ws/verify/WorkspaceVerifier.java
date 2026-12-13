@@ -1,5 +1,6 @@
 package network.ike.plugin.ws.verify;
 
+import network.ike.plugin.ChildMaven;
 import network.ike.plugin.ReleaseSupport;
 import network.ike.plugin.ws.Ansi;
 import network.ike.plugin.ws.PomParentSupport;
@@ -59,6 +60,7 @@ public final class WorkspaceVerifier {
     private final Path manifestPath;
     private final boolean checkConvergence;
     private final boolean workspaceMode;
+    private final ChildMaven childMaven;
     private final List<String[]> rows = new ArrayList<>();
 
     /**
@@ -71,16 +73,20 @@ public final class WorkspaceVerifier {
      * @param checkConvergence run the slow transitive-convergence check
      * @param workspaceMode    {@code true} when running inside a
      *                         workspace; {@code false} for a bare repo
+     * @param childMaven       the caller's settings, for the Maven the
+     *                         convergence check starts in each subproject
+     *                         (IKE-Network/ike-issues#1469)
      */
     public WorkspaceVerifier(Log log, WorkspaceGraph graph, File root,
                              Path manifestPath, boolean checkConvergence,
-                             boolean workspaceMode) {
+                             boolean workspaceMode, ChildMaven childMaven) {
         this.log = log;
         this.graph = graph;
         this.root = root;
         this.manifestPath = manifestPath;
         this.checkConvergence = checkConvergence;
         this.workspaceMode = workspaceMode;
+        this.childMaven = childMaven == null ? ChildMaven.NONE : childMaven;
     }
 
     /**
@@ -345,9 +351,9 @@ public final class WorkspaceVerifier {
             log.info("    Resolving " + name + "...");
             try {
                 String treeOutput = ReleaseSupport.execCapture(subDir,
-                        mvnExecutable.getAbsolutePath(),
-                        "dependency:tree", "-DoutputType=text",
-                        "-B", "-q");
+                        childMaven.command(mvnExecutable,
+                                "dependency:tree", "-DoutputType=text",
+                                "-B", "-q"));
                 List<ResolvedDependency> deps =
                         DependencyTreeParser.parse(treeOutput);
                 if (!deps.isEmpty()) {

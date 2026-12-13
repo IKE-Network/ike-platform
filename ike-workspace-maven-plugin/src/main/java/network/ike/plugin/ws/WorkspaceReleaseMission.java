@@ -147,7 +147,9 @@ final class WorkspaceReleaseMission {
     /**
      * Execute the full mission.
      *
-     * @param mvn       the Maven launcher for the reactor builds
+     * @param launcher  the Maven executable for the reactor builds,
+     *                  followed by the caller's settings arguments
+     *                  (IKE-Network/ike-issues#1469)
      * @param skipTests whether the verify pass skips tests
      * @return released name → release version, in execution order,
      *         including the workspace root
@@ -155,12 +157,12 @@ final class WorkspaceReleaseMission {
      *                       commits are release-cadence subjects, so a
      *                       re-run resumes rather than double-counting
      */
-    Map<String, String> execute(String mvn, boolean skipTests)
+    Map<String, String> execute(List<String> launcher, boolean skipTests)
             throws MojoException {
         guardNotInFlight();
         applyReleaseVersions();
-        verifyReactor(mvn, skipTests);
-        deployReleasingSet(mvn);
+        verifyReactor(launcher, skipTests);
+        deployReleasingSet(launcher);
         tagReleases();
         postBump();
         pushAll();
@@ -177,10 +179,11 @@ final class WorkspaceReleaseMission {
      * Describe the mission's phases for the draft report, without
      * mutating anything.
      *
-     * @param mvn the Maven launcher the publish would use
+     * @param launcher the Maven executable and caller's settings
+     *                 arguments the publish would use
      * @return human-readable phase lines
      */
-    List<String> describe(String mvn) {
+    List<String> describe(List<String> launcher) {
         List<String> lines = new ArrayList<>();
         lines.add("Reactor-pass mission `" + missionLabel + "` — one version"
                 + " pass, one reactor verify, deploy scoped to the"
@@ -191,8 +194,9 @@ final class WorkspaceReleaseMission {
                     + tagStyle.tagFor(m.releaseVersion())
                     + "), then " + m.postVersion());
         }
-        lines.add("  verify: " + String.join(" ", verifyCommand(mvn, false)));
-        lines.add("  deploy: " + String.join(" ", deployCommand(mvn)));
+        lines.add("  verify: " + String.join(" ",
+                verifyCommand(launcher, false)));
+        lines.add("  deploy: " + String.join(" ", deployCommand(launcher)));
         lines.add("  record: " + rootRelativeRecordPath());
         lines.add("  notes:  " + rootRelativeNotesPath());
         return lines;
@@ -326,18 +330,18 @@ final class WorkspaceReleaseMission {
     }
 
     /** One reactor build of the whole working set at release versions. */
-    private void verifyReactor(String mvn, boolean skipTests) {
+    private void verifyReactor(List<String> launcher, boolean skipTests) {
         log.info("");
         log.info("  Reactor verify — one build, everything at release"
                 + " versions");
-        runner.run(root, verifyCommand(mvn, skipTests));
+        runner.run(root, verifyCommand(launcher, skipTests));
     }
 
     /** Deploy exactly the releasing set from the verified reactor. */
-    private void deployReleasingSet(String mvn) {
+    private void deployReleasingSet(List<String> launcher) {
         log.info("");
         log.info("  Deploy — scoped to the releasing set");
-        runner.run(root, deployCommand(mvn));
+        runner.run(root, deployCommand(launcher));
     }
 
     /** Annotated v-tags at the release commits, one per repository. */
@@ -851,12 +855,13 @@ final class WorkspaceReleaseMission {
         return entries;
     }
 
-    private String[] verifyCommand(String mvn, boolean skipTests) {
+    private String[] verifyCommand(List<String> launcher, boolean skipTests) {
         // The release-mode signal for the workspace extension's
         // intra-set version resolution (ike-issues#1019): bystanders
         // bind to their released versions, version-passed members to
         // reactor-current.
-        List<String> cmd = new ArrayList<>(List.of(mvn, "-B", "-ntp",
+        List<String> cmd = new ArrayList<>(launcher);
+        cmd.addAll(List.of("-B", "-ntp",
                 "clean", "install", "-P", "release",
                 "-Dike.workspace.release=true", "-T", "1"));
         if (skipTests) {
@@ -865,14 +870,16 @@ final class WorkspaceReleaseMission {
         return cmd.toArray(new String[0]);
     }
 
-    private String[] deployCommand(String mvn) {
+    private String[] deployCommand(List<String> launcher) {
         Set<String> selectors = new LinkedHashSet<>();
         for (ReleasingRepo m : allRepos()) {
             selectors.add(":" + m.artifactId());
         }
-        return new String[] {mvn, "-B", "-ntp", "deploy",
+        List<String> cmd = new ArrayList<>(launcher);
+        cmd.addAll(List.of("-B", "-ntp", "deploy",
                 "-pl", String.join(",", selectors),
                 "-P", "release,signArtifacts",
-                "-Dike.workspace.release=true", "-T", "1", "-DskipTests"};
+                "-Dike.workspace.release=true", "-T", "1", "-DskipTests"));
+        return cmd.toArray(new String[0]);
     }
 }

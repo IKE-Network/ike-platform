@@ -175,7 +175,7 @@ class VcsBridgeIntegrationTest {
         // that path.
         network.ike.plugin.ws.verify.WorkspaceVerifier verifier = new network.ike.plugin.ws.verify.WorkspaceVerifier(
                 new TestLog(), null, machineBDir.toFile(), null,
-                false, false);
+                false, false, network.ike.plugin.ChildMaven.NONE);
         // Should not throw — just reports state
         verifier.runAllChecks();
     }
@@ -196,7 +196,7 @@ class VcsBridgeIntegrationTest {
         System.setProperty("user.dir", machineBDir.toAbsolutePath().toString());
         network.ike.plugin.ws.verify.WorkspaceVerifier verifier = new network.ike.plugin.ws.verify.WorkspaceVerifier(
                 new TestLog(), null, machineBDir.toFile(), null,
-                false, false);
+                false, false, network.ike.plugin.ChildMaven.NONE);
         // Should not throw — reports "behind" state
         verifier.runAllChecks();
     }

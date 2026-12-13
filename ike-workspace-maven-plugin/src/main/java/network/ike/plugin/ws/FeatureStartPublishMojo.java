@@ -43,8 +43,8 @@ public class FeatureStartPublishMojo extends FeatureStartDraftMojo {
             // .runGoal()'s FeatureStartDraftMojo preflight would refuse on the
             // tree align just modified. Letting align self-commit keeps the
             // tree clean for the feature-start that follows.
-            ReleaseSupport.exec(root, getLog(), mvn,
-                    WsGoal.ALIGN_PUBLISH.qualified(), "-B");
+            ReleaseSupport.exec(root, getLog(), childMaven().command(mvn,
+                    WsGoal.ALIGN_PUBLISH.qualified(), "-B"));
         } catch (MojoException e) {
             getLog().warn("Auto-alignment completed with warnings: "
                     + e.getMessage());

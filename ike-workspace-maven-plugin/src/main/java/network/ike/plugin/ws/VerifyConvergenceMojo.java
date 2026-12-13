@@ -98,9 +98,9 @@ public class VerifyConvergenceMojo extends AbstractWorkspaceMojo {
             getLog().info("    Resolving " + name + "...");
             try {
                 String treeOutput = ReleaseSupport.execCapture(subDir,
-                        mvnExecutable.getAbsolutePath(),
-                        "dependency:tree", "-DoutputType=text",
-                        "-B", "-q");
+                        childMaven().command(mvnExecutable,
+                                "dependency:tree", "-DoutputType=text",
+                                "-B", "-q"));
                 List<ResolvedDependency> deps =
                         DependencyTreeParser.parse(treeOutput);
                 if (!deps.isEmpty()) {

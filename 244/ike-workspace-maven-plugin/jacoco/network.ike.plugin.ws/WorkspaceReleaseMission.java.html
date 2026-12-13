@@ -1,0 +1,886 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang=""><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="stylesheet" href="jacoco-resources/ike-theme.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>WorkspaceReleaseMission.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><a href="../index.html" style="font-weight:bold;margin-right:8px">← Project Site</a> | <span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">IKE Workspace Maven Plugin</a> &gt; <a href="index.source.html" class="el_package">network.ike.plugin.ws</a> &gt; <span class="el_source">WorkspaceReleaseMission.java</span></div><h1>WorkspaceReleaseMission.java</h1><pre class="source lang-java linenums">package network.ike.plugin.ws;
+
+import network.ike.plugin.ReleaseSupport;
+import network.ike.workspace.ManifestWriter;
+import network.ike.workspace.ReleaseRecord;
+import network.ike.workspace.ReleaseRecordFile;
+import org.apache.maven.api.plugin.Log;
+import org.apache.maven.api.plugin.MojoException;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Executes one checkpoint-shaped release mission of a working set — the
+ * reactor-pass release model (IKE-Network/ike-issues#997, settled
+ * 2026-08-11/12): one operation from the workspace root, with the
+ * reactor as the coherence mechanism, replacing the per-member
+ * delegation loop that imported standalone-repository release
+ * assumptions into working sets.
+ *
+ * &lt;p&gt;The phases, in order:
+ * &lt;ol&gt;
+ *   &lt;li&gt;&lt;b&gt;Version pass&lt;/b&gt; — every releasing member's own
+ *       {@code &lt;version&gt;} de-qualifies to its release value, and every
+ *       plan-tracked reference site (version properties, parent blocks,
+ *       literal dependency versions) moves to the referenced artifact's
+ *       release value — all committed per repository as
+ *       {@code release: set version to &lt;V&gt;} (a release-cadence subject,
+ *       so retries never count these commits as source changes). The
+ *       workspace root's release commit also carries the mission's
+ *       {@code releases/release-&lt;mission&gt;.yaml} record, so the tagged
+ *       root tree contains the mission record.&lt;/li&gt;
+ *   &lt;li&gt;&lt;b&gt;Reactor verify&lt;/b&gt; — one build of the whole working set at
+ *       release versions ({@code clean install -P release}), replacing
+ *       N per-member subprocess builds.&lt;/li&gt;
+ *   &lt;li&gt;&lt;b&gt;Scoped deploy&lt;/b&gt; — {@code deploy} limited to the releasing
+ *       members plus the root ({@code -pl} selectors matching the
+ *       version pass exactly; the verify pass installed everything, so
+ *       no {@code -am} is needed and bystanders are never deployed).&lt;/li&gt;
+ *   &lt;li&gt;&lt;b&gt;Tags&lt;/b&gt; — an annotated {@code v&lt;version&gt;} tag per releasing
+ *       repository and the root, at the release commits.&lt;/li&gt;
+ *   &lt;li&gt;&lt;b&gt;Post-bump&lt;/b&gt; — own versions move to the next development
+ *       {@code -SNAPSHOT}s ({@code post-release: bump to &lt;V&gt;}); reference
+ *       sites settle at the released values (the plan's post semantics —
+ *       development builds resolve released upstreams from Nexus until
+ *       alignment deliberately moves them forward).&lt;/li&gt;
+ *   &lt;li&gt;&lt;b&gt;Push&lt;/b&gt; — every touched repository's branch and tag.&lt;/li&gt;
+ * &lt;/ol&gt;
+ *
+ * &lt;p&gt;&lt;b&gt;First-mission-complete scope:&lt;/b&gt; references from releasing
+ * members to members OUTSIDE the release set are not rewritten by this
+ * class; the release-set-aware SNAPSHOT preflight (ike-issues#981)
+ * refuses such missions with remediation. The first mission — where every
+ * member is release-pending — has no such references by construction;
+ * bystander backward-pinning for later partial missions is the named
+ * second increment on the design issue.
+ *
+ * &lt;p&gt;Subprocess Maven invocations go through the {@link Runner} seam so
+ * tests can assert the exact command lines without executing builds
+ * (the house pattern from the bare-mode release tests); git operations
+ * run for real against the working set's repositories.
+ */
+final class WorkspaceReleaseMission {
+
+    /**
+     * One repository releasing in this mission.
+     *
+     * @param name           the working-set member name; the root uses
+     *                       its artifactId
+     * @param dir            the repository directory
+     * @param artifactId     the Maven artifactId used for the
+     *                       {@code -pl :artifactId} deploy selector
+     * @param preVersion     the development version before the mission
+     *                       (must end in {@code -SNAPSHOT})
+     * @param releaseVersion the version this mission releases
+     * @param postVersion    the next development version after the mission
+     */
+<span class="fc" id="L88">    record ReleasingRepo(String name, File dir, String artifactId,</span>
+                         String preVersion, String releaseVersion,
+                         String postVersion) {}
+
+    /**
+     * Subprocess seam: runs one command in a directory, failing the
+     * mission on a non-zero exit.
+     */
+    interface Runner {
+        /**
+         * Run the command, streaming output to the build log.
+         *
+         * @param dir     working directory
+         * @param command the command and its arguments
+         * @throws MojoException on non-zero exit
+         */
+        void run(File dir, String... command) throws MojoException;
+    }
+
+    private final File root;
+    private final List&lt;ReleasingRepo&gt; members;
+    private final ReleasingRepo rootRepo;
+    private final ReleasePlan plan;
+    private final String missionLabel;
+    private final String recordDate;
+    private final ReleaseTagStyle tagStyle;
+    private final Log log;
+    private final Runner runner;
+
+    /**
+     * Create a mission over the given releasing set.
+     *
+     * @param root       the workspace root directory
+     * @param members    the releasing members, dependency order
+     * @param rootRepo   the workspace root's own release identity
+     * @param plan       the computed release plan (version truth for
+     *                   every artifact and tracking property)
+     * @param missionLabel the mission label naming the record file
+     * @param recordDate the date recorded on the mission rows (caller
+     *                   supplies; typically today's ISO date)
+     * @param log        Maven logger
+     * @param runner     subprocess seam for the verify/deploy builds
+     */
+    WorkspaceReleaseMission(File root, List&lt;ReleasingRepo&gt; members,
+                          ReleasingRepo rootRepo, ReleasePlan plan,
+                          String missionLabel, String recordDate,
+                          ReleaseTagStyle tagStyle,
+<span class="fc" id="L135">                          Log log, Runner runner) {</span>
+<span class="fc" id="L136">        this.root = root;</span>
+<span class="fc" id="L137">        this.tagStyle = tagStyle;</span>
+<span class="fc" id="L138">        this.members = List.copyOf(members);</span>
+<span class="fc" id="L139">        this.rootRepo = rootRepo;</span>
+<span class="fc" id="L140">        this.plan = plan;</span>
+<span class="fc" id="L141">        this.missionLabel = missionLabel;</span>
+<span class="fc" id="L142">        this.recordDate = recordDate;</span>
+<span class="fc" id="L143">        this.log = log;</span>
+<span class="fc" id="L144">        this.runner = runner;</span>
+<span class="fc" id="L145">    }</span>
+
+    /**
+     * Execute the full mission.
+     *
+     * @param launcher  the Maven executable for the reactor builds,
+     *                  followed by the caller's settings arguments
+     *                  (IKE-Network/ike-issues#1469)
+     * @param skipTests whether the verify pass skips tests
+     * @return released name → release version, in execution order,
+     *         including the workspace root
+     * @throws MojoException on any phase failure; earlier phases'
+     *                       commits are release-cadence subjects, so a
+     *                       re-run resumes rather than double-counting
+     */
+    Map&lt;String, String&gt; execute(List&lt;String&gt; launcher, boolean skipTests)
+            throws MojoException {
+<span class="fc" id="L162">        guardNotInFlight();</span>
+<span class="fc" id="L163">        applyReleaseVersions();</span>
+<span class="fc" id="L164">        verifyReactor(launcher, skipTests);</span>
+<span class="fc" id="L165">        deployReleasingSet(launcher);</span>
+<span class="fc" id="L166">        tagReleases();</span>
+<span class="fc" id="L167">        postBump();</span>
+<span class="fc" id="L168">        pushAll();</span>
+
+<span class="fc" id="L170">        Map&lt;String, String&gt; released = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L171" title="All 2 branches covered.">        for (ReleasingRepo m : members) {</span>
+<span class="fc" id="L172">            released.put(m.name(), m.releaseVersion());</span>
+<span class="fc" id="L173">        }</span>
+<span class="fc" id="L174">        released.put(rootRepo.name(), rootRepo.releaseVersion());</span>
+<span class="fc" id="L175">        return released;</span>
+    }
+
+    /**
+     * Describe the mission's phases for the draft report, without
+     * mutating anything.
+     *
+     * @param launcher the Maven executable and caller's settings
+     *                 arguments the publish would use
+     * @return human-readable phase lines
+     */
+    List&lt;String&gt; describe(List&lt;String&gt; launcher) {
+<span class="nc" id="L187">        List&lt;String&gt; lines = new ArrayList&lt;&gt;();</span>
+<span class="nc" id="L188">        lines.add(&quot;Reactor-pass mission `&quot; + missionLabel + &quot;` — one version&quot;</span>
+                + &quot; pass, one reactor verify, deploy scoped to the&quot;
+                + &quot; releasing set:&quot;);
+<span class="nc bnc" id="L191" title="All 2 branches missed.">        for (ReleasingRepo m : allRepos()) {</span>
+<span class="nc" id="L192">            lines.add(&quot;  &quot; + m.name() + &quot;: &quot; + m.preVersion() + &quot; → &quot;</span>
+<span class="nc" id="L193">                    + m.releaseVersion() + &quot; (tag &quot;</span>
+<span class="nc" id="L194">                    + tagStyle.tagFor(m.releaseVersion())</span>
+<span class="nc" id="L195">                    + &quot;), then &quot; + m.postVersion());</span>
+<span class="nc" id="L196">        }</span>
+<span class="nc" id="L197">        lines.add(&quot;  verify: &quot; + String.join(&quot; &quot;,</span>
+<span class="nc" id="L198">                verifyCommand(launcher, false)));</span>
+<span class="nc" id="L199">        lines.add(&quot;  deploy: &quot; + String.join(&quot; &quot;, deployCommand(launcher)));</span>
+<span class="nc" id="L200">        lines.add(&quot;  record: &quot; + rootRelativeRecordPath());</span>
+<span class="nc" id="L201">        lines.add(&quot;  notes:  &quot; + rootRelativeNotesPath());</span>
+<span class="nc" id="L202">        return lines;</span>
+    }
+
+    // ── Phases ───────────────────────────────────────────────────────
+
+    /**
+     * Refuse to start when a prior mission is in flight: a releasing
+     * repository whose POM already carries a non-SNAPSHOT version was
+     * left mid-mission (crash between version pass and post-bump).
+     */
+    private void guardNotInFlight() {
+<span class="fc bfc" id="L213" title="All 2 branches covered.">        for (ReleasingRepo m : allRepos()) {</span>
+<span class="fc bfc" id="L214" title="All 2 branches covered.">            if (!m.preVersion().endsWith(&quot;-SNAPSHOT&quot;)) {</span>
+<span class="fc" id="L215">                throw new MojoException(&quot;In-flight release mission detected: &quot;</span>
+<span class="fc" id="L216">                        + m.name() + &quot; is at &quot; + m.preVersion()</span>
+                        + &quot; (not a -SNAPSHOT). Recover the interrupted mission&quot;
+                        + &quot; first — roll forward per IKE-RELEASE-RECOVERY.md&quot;
+                        + &quot; — then re-run.&quot;);
+            }
+<span class="fc bfc" id="L221" title="All 2 branches covered.">            if (tagExists(m.dir(), tagStyle.tagFor(m.releaseVersion()))) {</span>
+<span class="fc" id="L222">                throw new MojoException(&quot;Tag v&quot; + m.releaseVersion()</span>
+<span class="fc" id="L223">                        + &quot; already exists in &quot; + m.name()</span>
+                        + &quot; — its version was not bumped after the last&quot;
+                        + &quot; release. Fix the version line, then re-run.&quot;);
+            }
+<span class="fc" id="L227">        }</span>
+<span class="fc" id="L228">    }</span>
+
+    /**
+     * The version pass: self-versions to release values, plan-tracked
+     * reference sites to the referenced artifacts' release values, the
+     * mission record into the root — one release-cadence commit per
+     * repository.
+     */
+    private void applyReleaseVersions() {
+<span class="fc" id="L237">        log.info(&quot;&quot;);</span>
+<span class="fc" id="L238">        log.info(&quot;  Version pass — &quot; + allRepos().size()</span>
+                + &quot; repositories de-qualify together&quot;);
+
+        // Self-versions — the repository root POM and every sub-module
+        // beneath it that names the repository's own version.
+<span class="fc bfc" id="L243" title="All 2 branches covered.">        for (ReleasingRepo m : allRepos()) {</span>
+<span class="fc" id="L244">            File pom = new File(m.dir(), &quot;pom.xml&quot;);</span>
+            try {
+<span class="fc" id="L246">                ReleaseSupport.setPomVersion(pom, m.preVersion(),</span>
+<span class="fc" id="L247">                        m.releaseVersion());</span>
+<span class="nc" id="L248">            } catch (Exception e) {</span>
+<span class="nc" id="L249">                throw new MojoException(&quot;Version pass failed setting &quot;</span>
+<span class="nc" id="L250">                        + m.name() + &quot; to &quot; + m.releaseVersion() + &quot;: &quot;</span>
+<span class="nc" id="L251">                        + e.getMessage(), e);</span>
+<span class="fc" id="L252">            }</span>
+<span class="fc" id="L253">            retargetOwnCoordinates(m, m.preVersion(), m.releaseVersion());</span>
+<span class="fc" id="L254">        }</span>
+
+        // Tracking properties settle at the referenced release values.
+<span class="fc bfc" id="L257" title="All 2 branches covered.">        for (ReleasePlan.PropertyReleasePlan p : plan.properties()) {</span>
+<span class="fc" id="L258">            rewrite(p.declaringPomPath(), content -&gt; PomModel.updateProperty(</span>
+<span class="fc" id="L259">                    content, p.propertyName(), p.releaseValue()),</span>
+<span class="fc" id="L260">                    &quot;property &quot; + p.propertyName());</span>
+<span class="fc" id="L261">        }</span>
+
+        // Parent blocks and literal dependency sites (properties cover
+        // the ${…}-routed sites).
+<span class="fc bfc" id="L265" title="All 2 branches covered.">        for (ReleasePlan.ArtifactReleasePlan a : plan.artifacts().values()) {</span>
+<span class="fc bfc" id="L266" title="All 2 branches covered.">            for (ReleasePlan.ReferenceSite site : a.referenceSites()) {</span>
+<span class="pc bpc" id="L267" title="1 of 2 branches missed.">                if (site.textAtSite() == null</span>
+<span class="pc bpc" id="L268" title="1 of 2 branches missed.">                        || site.textAtSite().startsWith(&quot;${&quot;)) {</span>
+<span class="fc" id="L269">                    continue;</span>
+                }
+<span class="nc bnc" id="L271" title="All 4 branches missed.">                switch (site.kind()) {</span>
+<span class="nc" id="L272">                    case PARENT -&gt; rewrite(site.pomPath(),</span>
+<span class="nc" id="L273">                            content -&gt; PomModel.updateParentVersion(content,</span>
+<span class="nc" id="L274">                                    site.targetGa().groupId(),</span>
+<span class="nc" id="L275">                                    site.targetGa().artifactId(),</span>
+<span class="nc" id="L276">                                    a.releaseValue()),</span>
+<span class="nc" id="L277">                            &quot;parent &quot; + site.targetGa());</span>
+<span class="nc" id="L278">                    case DEPENDENCY -&gt; rewrite(site.pomPath(),</span>
+<span class="nc" id="L279">                            content -&gt; PomModel.updateDependencyVersion(content,</span>
+<span class="nc" id="L280">                                    site.targetGa().groupId(),</span>
+<span class="nc" id="L281">                                    site.targetGa().artifactId(),</span>
+<span class="nc" id="L282">                                    a.releaseValue()),</span>
+<span class="nc" id="L283">                            &quot;dependency &quot; + site.targetGa());</span>
+<span class="nc" id="L284">                    case PLUGIN -&gt; rewrite(site.pomPath(),</span>
+<span class="nc" id="L285">                            content -&gt; PomModel.updatePluginVersion(content,</span>
+<span class="nc" id="L286">                                    site.targetGa().groupId(),</span>
+<span class="nc" id="L287">                                    site.targetGa().artifactId(),</span>
+<span class="nc" id="L288">                                    a.releaseValue()),</span>
+<span class="nc" id="L289">                            &quot;plugin &quot; + site.targetGa());</span>
+                }
+<span class="nc" id="L291">            }</span>
+<span class="fc" id="L292">        }</span>
+
+        // Members commit first, so their release commits exist to be
+        // pinned and recorded; the root commits last, carrying both the
+        // record and the pins into the tree its tag will name.
+<span class="fc bfc" id="L297" title="All 2 branches covered.">        for (ReleasingRepo m : members) {</span>
+<span class="fc" id="L298">            commitRepo(m.dir(), &quot;release: set version to &quot;</span>
+<span class="fc" id="L299">                    + m.releaseVersion());</span>
+<span class="fc" id="L300">            log.info(Ansi.green(&quot;  ✓ &quot;) + m.name() + &quot; → &quot;</span>
+<span class="fc" id="L301">                    + m.releaseVersion());</span>
+<span class="fc" id="L302">        }</span>
+
+<span class="fc" id="L304">        pinWorkingSetState(workingSetDirs());</span>
+<span class="fc" id="L305">        writeMissionRecord();</span>
+<span class="fc" id="L306">        writeMissionNotes();</span>
+
+<span class="fc" id="L308">        commitRepo(rootRepo.dir(), &quot;release: set version to &quot;</span>
+<span class="fc" id="L309">                + rootRepo.releaseVersion());</span>
+<span class="fc" id="L310">        log.info(Ansi.green(&quot;  ✓ &quot;) + rootRepo.name() + &quot; → &quot;</span>
+<span class="fc" id="L311">                + rootRepo.releaseVersion());</span>
+<span class="fc" id="L312">    }</span>
+
+    /**
+     * Every member's directory by name — the whole working set, not
+     * only what is releasing, since the manifest speaks for all of it.
+     *
+     * @return member name → directory, for each checked-out member
+     */
+    private Map&lt;String, File&gt; workingSetDirs() {
+<span class="fc" id="L321">        Map&lt;String, File&gt; dirs = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc" id="L322">        File[] entries = root.listFiles();</span>
+<span class="pc bpc" id="L323" title="1 of 2 branches missed.">        if (entries == null) return dirs;</span>
+<span class="fc bfc" id="L324" title="All 2 branches covered.">        for (File entry : entries) {</span>
+<span class="fc bfc" id="L325" title="All 4 branches covered.">            if (entry.isDirectory() &amp;&amp; new File(entry, &quot;.git&quot;).exists()) {</span>
+<span class="fc" id="L326">                dirs.put(entry.getName(), entry);</span>
+            }
+        }
+<span class="fc" id="L329">        return dirs;</span>
+    }
+
+    /** One reactor build of the whole working set at release versions. */
+    private void verifyReactor(List&lt;String&gt; launcher, boolean skipTests) {
+<span class="fc" id="L334">        log.info(&quot;&quot;);</span>
+<span class="fc" id="L335">        log.info(&quot;  Reactor verify — one build, everything at release&quot;</span>
+                + &quot; versions&quot;);
+<span class="fc" id="L337">        runner.run(root, verifyCommand(launcher, skipTests));</span>
+<span class="fc" id="L338">    }</span>
+
+    /** Deploy exactly the releasing set from the verified reactor. */
+    private void deployReleasingSet(List&lt;String&gt; launcher) {
+<span class="fc" id="L342">        log.info(&quot;&quot;);</span>
+<span class="fc" id="L343">        log.info(&quot;  Deploy — scoped to the releasing set&quot;);</span>
+<span class="fc" id="L344">        runner.run(root, deployCommand(launcher));</span>
+<span class="fc" id="L345">    }</span>
+
+    /** Annotated v-tags at the release commits, one per repository. */
+    private void tagReleases() {
+<span class="fc bfc" id="L349" title="All 2 branches covered.">        for (ReleasingRepo m : allRepos()) {</span>
+<span class="fc" id="L350">            String tag = tagStyle.tagFor(m.releaseVersion());</span>
+<span class="fc" id="L351">            ReleaseSupport.exec(m.dir(), log, &quot;git&quot;, &quot;tag&quot;, &quot;-a&quot;, tag,</span>
+<span class="fc" id="L352">                    &quot;-m&quot;, &quot;release: &quot; + m.name() + &quot; &quot; + m.releaseVersion()</span>
+                            + &quot; (mission &quot; + missionLabel + &quot;)&quot;);
+<span class="fc" id="L354">            log.info(Ansi.green(&quot;  ✓ &quot;) + &quot;tagged &quot; + m.name() + &quot; &quot; + tag);</span>
+<span class="fc" id="L355">        }</span>
+<span class="fc" id="L356">    }</span>
+
+    /**
+     * Own versions move to the next development SNAPSHOTs; reference
+     * sites stay at the released values (the plan's settle semantics).
+     */
+    private void postBump() {
+<span class="fc bfc" id="L363" title="All 2 branches covered.">        for (ReleasingRepo m : allRepos()) {</span>
+<span class="fc" id="L364">            File pom = new File(m.dir(), &quot;pom.xml&quot;);</span>
+            try {
+<span class="fc" id="L366">                ReleaseSupport.setPomVersion(pom, m.releaseVersion(),</span>
+<span class="fc" id="L367">                        m.postVersion());</span>
+<span class="nc" id="L368">            } catch (Exception e) {</span>
+<span class="nc" id="L369">                throw new MojoException(&quot;Post-bump failed for &quot; + m.name()</span>
+<span class="nc" id="L370">                        + &quot;: &quot; + e.getMessage(), e);</span>
+<span class="fc" id="L371">            }</span>
+<span class="fc" id="L372">            retargetOwnCoordinates(m, m.releaseVersion(), m.postVersion());</span>
+<span class="fc" id="L373">            commitRepo(m.dir(), &quot;post-release: bump to &quot; + m.postVersion());</span>
+<span class="fc" id="L374">        }</span>
+<span class="fc" id="L375">    }</span>
+
+    /** Push every repository's branch and release tag. */
+    private void pushAll() {
+<span class="fc bfc" id="L379" title="All 2 branches covered.">        for (ReleasingRepo m : allRepos()) {</span>
+<span class="fc" id="L380">            String branch = ReleaseSupport.currentBranch(m.dir());</span>
+<span class="fc" id="L381">            ReleaseSupport.exec(m.dir(), log, &quot;git&quot;, &quot;push&quot;, &quot;origin&quot;,</span>
+                    branch);
+<span class="fc" id="L383">            ReleaseSupport.exec(m.dir(), log, &quot;git&quot;, &quot;push&quot;, &quot;origin&quot;,</span>
+<span class="fc" id="L384">                    tagStyle.tagFor(m.releaseVersion()));</span>
+<span class="fc" id="L385">            log.info(Ansi.green(&quot;  ✓ &quot;) + &quot;pushed &quot; + m.name());</span>
+<span class="fc" id="L386">        }</span>
+<span class="fc" id="L387">    }</span>
+
+    // ── Helpers ──────────────────────────────────────────────────────
+
+    private List&lt;ReleasingRepo&gt; allRepos() {
+<span class="fc" id="L392">        List&lt;ReleasingRepo&gt; all = new ArrayList&lt;&gt;(members);</span>
+<span class="fc" id="L393">        all.add(rootRepo);</span>
+<span class="fc" id="L394">        return all;</span>
+    }
+
+    /** Content-transform one POM file in place. */
+    /**
+     * Move a releasing repository's own version wherever its sub-modules
+     * name it: a module declaring its own {@code &lt;version&gt;}, and a
+     * module whose {@code &lt;parent&gt;} names an aggregator inside the same
+     * repository. Maven carries the rest by inheritance, but a POM that
+     * spells the version out is left behind by a root-only rewrite —
+     * and one straggler at the old version breaks the whole reactor,
+     * since its siblings' release-version dependencies on it resolve
+     * nowhere (IKE-Network/ike-issues#1011).
+     *
+     * &lt;p&gt;Only the repository's own coordinates move. The match is the
+     * version string itself: a {@code &lt;parent&gt;} or self {@code &lt;version&gt;}
+     * equal to this repository's {@code from} value is by construction
+     * this repository's own, since an external parent carries an
+     * unrelated version. Dependency versions are never touched here —
+     * cross-repository references belong to the release plan, which
+     * knows the target's release value.
+     *
+     * @param repo the releasing repository whose modules to retarget
+     * @param from the version to move away from
+     * @param to   the version to move to
+     */
+    private void retargetOwnCoordinates(ReleasingRepo repo, String from,
+                                        String to) {
+<span class="fc" id="L422">        Path repoRoot = repo.dir().toPath();</span>
+        List&lt;Path&gt; modulePoms;
+<span class="fc" id="L424">        try (java.util.stream.Stream&lt;Path&gt; tree = Files.walk(repoRoot)) {</span>
+<span class="fc" id="L425">            modulePoms = tree</span>
+<span class="fc" id="L426">                    .filter(p -&gt; p.getFileName().toString().equals(&quot;pom.xml&quot;))</span>
+<span class="fc bfc" id="L427" title="All 2 branches covered.">                    .filter(p -&gt; !p.equals(repoRoot.resolve(&quot;pom.xml&quot;)))</span>
+<span class="pc bpc" id="L428" title="1 of 2 branches missed.">                    .filter(p -&gt; !p.toString().contains(File.separator</span>
+                            + &quot;target&quot; + File.separator))
+                    // Never cross into another repository. A working
+                    // set's members live INSIDE the root's directory,
+                    // so walking the root's tree reaches every member's
+                    // POM — and a member whose version string happened
+                    // to match the root's was rewritten as if it were
+                    // one of the root's own modules. It is not: it is a
+                    // separate repository with its own release line.
+<span class="fc bfc" id="L437" title="All 2 branches covered.">                    .filter(p -&gt; !crossesRepositoryBoundary(repoRoot, p))</span>
+<span class="fc" id="L438">                    .toList();</span>
+<span class="nc" id="L439">        } catch (IOException e) {</span>
+<span class="nc" id="L440">            throw new MojoException(&quot;Version pass could not walk &quot;</span>
+<span class="nc" id="L441">                    + repo.name() + &quot;: &quot; + e.getMessage(), e);</span>
+<span class="fc" id="L442">        }</span>
+<span class="fc" id="L443">        int retargeted = 0;</span>
+<span class="fc bfc" id="L444" title="All 2 branches covered.">        for (Path pom : modulePoms) {</span>
+<span class="fc" id="L445">            boolean changed = false;</span>
+
+            // A &lt;parent&gt; naming an aggregator inside this repository.
+            try {
+<span class="fc" id="L449">                PomParentSupport.ParentInfo parent =</span>
+<span class="fc" id="L450">                        PomParentSupport.readParent(pom);</span>
+<span class="pc bpc" id="L451" title="2 of 4 branches missed.">                if (parent != null &amp;&amp; from.equals(parent.version())) {</span>
+<span class="fc" id="L452">                    rewrite(pom, content -&gt; PomModel.updateParentVersion(</span>
+<span class="fc" id="L453">                            content, parent.groupId(), parent.artifactId(),</span>
+<span class="fc" id="L454">                            to), &quot;parent &quot; + parent.artifactId());</span>
+<span class="fc" id="L455">                    changed = true;</span>
+                }
+<span class="nc" id="L457">            } catch (IOException e) {</span>
+<span class="nc" id="L458">                throw new MojoException(&quot;Version pass could not read the&quot;</span>
+<span class="nc" id="L459">                        + &quot; parent block of &quot; + pom + &quot;: &quot; + e.getMessage(), e);</span>
+<span class="fc" id="L460">            }</span>
+
+            // A module spelling out its own version.
+<span class="fc bfc" id="L463" title="All 2 branches covered.">            if (declaresOwnVersion(pom, from)) {</span>
+<span class="fc" id="L464">                ReleaseSupport.setPomVersion(pom.toFile(), from, to);</span>
+<span class="fc" id="L465">                changed = true;</span>
+            }
+<span class="pc bpc" id="L467" title="1 of 2 branches missed.">            if (changed) retargeted++;</span>
+<span class="fc" id="L468">        }</span>
+<span class="fc bfc" id="L469" title="All 2 branches covered.">        if (retargeted &gt; 0) {</span>
+<span class="fc" id="L470">            log.info(&quot;    &quot; + repo.name() + &quot;: &quot; + retargeted</span>
+                    + &quot; sub-module POM(s) retargeted to &quot; + to);
+        }
+<span class="fc" id="L473">    }</span>
+
+    /**
+     * Whether this POM declares its own {@code &lt;version&gt;} at the given
+     * value — the first {@code &lt;version&gt;} after any {@code &lt;parent&gt;}
+     * block, which is the same element
+     * {@link ReleaseSupport#setPomVersion} moves. Modules that inherit
+     * their version declare none, and must be left alone.
+     *
+     * @param pom     the POM to inspect
+     * @param version the version to look for
+     * @return {@code true} when the POM spells out that version itself
+     */
+    /**
+     * Whether a POM lies inside a repository nested under this one —
+     * a working-set member, which owns its own versions and must not be
+     * touched by another repository's version pass.
+     *
+     * @param repoRoot the repository whose tree is being walked
+     * @param pom      a POM found beneath it
+     * @return {@code true} when some directory between the two is
+     *         itself a repository
+     */
+    private static boolean crossesRepositoryBoundary(Path repoRoot, Path pom) {
+<span class="fc" id="L497">        Path dir = pom.getParent();</span>
+<span class="pc bpc" id="L498" title="1 of 4 branches missed.">        while (dir != null &amp;&amp; !dir.equals(repoRoot)) {</span>
+<span class="fc bfc" id="L499" title="All 2 branches covered.">            if (Files.exists(dir.resolve(&quot;.git&quot;))) return true;</span>
+<span class="fc" id="L500">            dir = dir.getParent();</span>
+        }
+<span class="fc" id="L502">        return false;</span>
+    }
+
+    private static boolean declaresOwnVersion(Path pom, String version) {
+        try {
+            // The model's own version is null when the module inherits
+            // it. Asking the model rather than the text matters: an
+            // inheriting module whose dependency happens to carry the
+            // same version string would otherwise look like a
+            // declaration, and the rewrite would land on that
+            // dependency — an unrelated coordinate.
+<span class="fc" id="L513">            return version.equals(PomModel.parse(pom).model().getVersion());</span>
+<span class="nc" id="L514">        } catch (IOException e) {</span>
+<span class="nc" id="L515">            return false;</span>
+        }
+    }
+
+    private void rewrite(Path pomPath,
+                         java.util.function.UnaryOperator&lt;String&gt; transform,
+                         String what) {
+        try {
+<span class="fc" id="L523">            String before = Files.readString(pomPath, StandardCharsets.UTF_8);</span>
+<span class="fc" id="L524">            String after = transform.apply(before);</span>
+<span class="pc bpc" id="L525" title="1 of 2 branches missed.">            if (!after.equals(before)) {</span>
+<span class="fc" id="L526">                Files.writeString(pomPath, after, StandardCharsets.UTF_8);</span>
+            }
+<span class="nc" id="L528">        } catch (IOException e) {</span>
+<span class="nc" id="L529">            throw new MojoException(&quot;Version pass failed rewriting &quot; + what</span>
+<span class="nc" id="L530">                    + &quot; in &quot; + pomPath + &quot;: &quot; + e.getMessage(), e);</span>
+<span class="fc" id="L531">        }</span>
+<span class="fc" id="L532">    }</span>
+
+    /**
+     * Whether an exact tag exists in the repository.
+     *
+     * @param dir the repository directory
+     * @param tag the tag name
+     * @return true when the tag exists
+     */
+    private static boolean tagExists(File dir, String tag) {
+        try {
+<span class="fc" id="L543">            String out = ReleaseSupport.execCapture(dir,</span>
+                    &quot;git&quot;, &quot;tag&quot;, &quot;-l&quot;, tag);
+<span class="pc bpc" id="L545" title="1 of 4 branches missed.">            return out != null &amp;&amp; !out.isBlank();</span>
+<span class="nc" id="L546">        } catch (Exception e) {</span>
+<span class="nc" id="L547">            return false;</span>
+        }
+    }
+
+    /**
+     * Commit a mission repository's pending changes. The version pass and
+     * post-bump author every tracked change (preflight guaranteed clean
+     * trees), staged with {@code git add -u}; the root additionally
+     * stages the mission's (new, untracked) record file by exact path.
+     */
+    private void commitRepo(File dir, String message) {
+<span class="fc" id="L558">        ReleaseSupport.exec(dir, log, &quot;git&quot;, &quot;add&quot;, &quot;-u&quot;);</span>
+<span class="fc bfc" id="L559" title="All 2 branches covered.">        if (dir.equals(root)) {</span>
+<span class="fc" id="L560">            ReleaseSupport.exec(dir, log, &quot;git&quot;, &quot;add&quot;, &quot;--&quot;,</span>
+<span class="fc" id="L561">                    rootRelativeRecordPath(), rootRelativeNotesPath());</span>
+        }
+<span class="fc" id="L563">        ReleaseSupport.exec(dir, log, &quot;git&quot;, &quot;commit&quot;, &quot;-m&quot;, message);</span>
+<span class="fc" id="L564">    }</span>
+
+    private String rootRelativeRecordPath() {
+<span class="fc" id="L567">        return root.toPath().relativize(</span>
+<span class="fc" id="L568">                ReleaseRecordFile.pathFor(root.toPath(), missionLabel))</span>
+<span class="fc" id="L569">                .toString();</span>
+    }
+
+    /**
+     * The mission's what-changed notes file, beside the record
+     * ({@code releases/release-&lt;mission&gt;-notes.md}).
+     */
+    private Path notesPath() {
+<span class="fc" id="L577">        Path record = ReleaseRecordFile.pathFor(root.toPath(), missionLabel);</span>
+<span class="fc" id="L578">        return record.resolveSibling(record.getFileName().toString()</span>
+<span class="fc" id="L579">                .replace(&quot;.yaml&quot;, &quot;-notes.md&quot;));</span>
+    }
+
+    private String rootRelativeNotesPath() {
+<span class="fc" id="L583">        return root.toPath().relativize(notesPath()).toString();</span>
+    }
+
+    /**
+     * Pin every member of the working set at the commit it holds right
+     * now — the state being released — so the manifest carried in the
+     * tagged root tree describes a coherent, buildable working set.
+     *
+     * &lt;p&gt;All members, not only the releasing ones. The mission record
+     * names what was released, which is a smaller set by design
+     * (#997); the installers are built from the whole working set, so
+     * something has to say what the whole set was. Before this, a
+     * release tag carried released {@code version:} fields beside
+     * {@code sha:} pins left over from the last checkpoint — versions
+     * from the release, commits from days earlier — and anything that
+     * materialised from those pins built a state that never existed as
+     * a release (IKE-Network/ike-issues#1017).
+     *
+     * @param memberDirs every member's directory, by member name
+     */
+    private void pinWorkingSetState(Map&lt;String, File&gt; memberDirs) {
+<span class="fc" id="L604">        Map&lt;String, String&gt; pins = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L605" title="All 2 branches covered.">        for (Map.Entry&lt;String, File&gt; member : memberDirs.entrySet()) {</span>
+            try {
+<span class="fc" id="L607">                pins.put(member.getKey(), ReleaseSupport.execCapture(</span>
+<span class="fc" id="L608">                        member.getValue(), &quot;git&quot;, &quot;rev-parse&quot;, &quot;HEAD&quot;).trim());</span>
+<span class="nc" id="L609">            } catch (Exception e) {</span>
+<span class="nc" id="L610">                throw new MojoException(&quot;Cannot read the released commit of &quot;</span>
+<span class="nc" id="L611">                        + member.getKey() + &quot;: &quot; + e.getMessage(), e);</span>
+<span class="fc" id="L612">            }</span>
+<span class="fc" id="L613">        }</span>
+        try {
+<span class="fc" id="L615">            ManifestWriter.updateShas(Manifests.path(root), pins);</span>
+<span class="nc" id="L616">        } catch (Exception e) {</span>
+<span class="nc" id="L617">            throw new MojoException(&quot;Cannot pin the working set state: &quot;</span>
+<span class="nc" id="L618">                    + e.getMessage(), e);</span>
+<span class="fc" id="L619">        }</span>
+<span class="fc" id="L620">        log.info(&quot;    pinned &quot; + pins.size()</span>
+                + &quot; member(s) at their released commits&quot;);
+<span class="fc" id="L622">    }</span>
+
+    /** Write the mission's record with a row per releasing repository. */
+    private void writeMissionRecord() {
+        try {
+<span class="fc" id="L627">            Path recordPath = ReleaseRecordFile.pathFor(root.toPath(),</span>
+                    missionLabel);
+<span class="pc bpc" id="L629" title="1 of 2 branches missed.">            ReleaseRecord record = Files.exists(recordPath)</span>
+<span class="nc" id="L630">                    ? ReleaseRecordFile.read(recordPath)</span>
+<span class="fc" id="L631">                    : ReleaseRecord.start(missionLabel, recordDate);</span>
+<span class="fc bfc" id="L632" title="All 2 branches covered.">            for (ReleasingRepo m : allRepos()) {</span>
+<span class="fc" id="L633">                String sha = ReleaseSupport.execCapture(m.dir(),</span>
+<span class="fc" id="L634">                        &quot;git&quot;, &quot;rev-parse&quot;, &quot;HEAD&quot;).trim();</span>
+<span class="fc" id="L635">                record = record.withMember(m.name(),</span>
+<span class="fc" id="L636">                        new ReleaseRecord.MemberRelease(m.releaseVersion(),</span>
+<span class="fc" id="L637">                                tagStyle.tagFor(m.releaseVersion()), sha, recordDate));</span>
+<span class="fc" id="L638">            }</span>
+<span class="fc" id="L639">            ReleaseRecordFile.write(recordPath, record);</span>
+<span class="nc" id="L640">        } catch (Exception e) {</span>
+<span class="nc" id="L641">            throw new MojoException(&quot;Mission record write failed: &quot;</span>
+<span class="nc" id="L642">                    + e.getMessage(), e);</span>
+<span class="fc" id="L643">        }</span>
+<span class="fc" id="L644">    }</span>
+
+    /**
+     * Write the mission's what-changed notes beside the record
+     * (IKE-Network/ike-issues#1016): for each releasing repository, the
+     * non-mechanical commits between its previous release tag and the
+     * release commit — subjects with their bodies, goal-authored cadence
+     * and hygiene commits filtered — so the delivery chain publishes a
+     * narrative from the tagged tree instead of a bare member table.
+     * Repositories whose only movement is version alignment are listed
+     * on one summary line; a repository with no previous release tag is
+     * noted as a first release rather than dumping its whole history.
+     *
+     * &lt;p&gt;A change made across the whole working set — a parent adoption,
+     * a hygiene sweep — lands as the same commit in every member, and
+     * reproducing it under all fifteen headings buried the members' own
+     * news (mission 7's notes were 31&amp;nbsp;KB, mostly one repeated
+     * adoption). Entries common to every diffed repository are therefore
+     * hoisted into a single &lt;em&gt;Across the working set&lt;/em&gt; section and
+     * dropped from the per-member ones.
+     */
+    private void writeMissionNotes() {
+<span class="fc" id="L666">        StringBuilder md = new StringBuilder();</span>
+<span class="fc" id="L667">        md.append(&quot;# What changed — mission &quot;).append(missionLabel)</span>
+<span class="fc" id="L668">                .append(&quot; (&quot;).append(recordDate).append(&quot;)\n&quot;);</span>
+
+        // Diff every repository first: the shared entries can only be
+        // known once every member's entries are in hand.
+<span class="fc" id="L672">        Map&lt;String, String&gt; previousTags = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc" id="L673">        Map&lt;String, List&lt;String&gt;&gt; entriesByRepo = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L674" title="All 2 branches covered.">        for (ReleasingRepo m : allRepos()) {</span>
+<span class="fc" id="L675">            String previousTag =</span>
+<span class="fc" id="L676">                    WsReleaseDraftMojo.latestReleaseTag(m.dir(), tagStyle);</span>
+<span class="fc bfc" id="L677" title="All 2 branches covered.">            if (previousTag == null) {</span>
+<span class="fc" id="L678">                continue;</span>
+            }
+<span class="fc" id="L680">            previousTags.put(m.name(), previousTag);</span>
+<span class="fc" id="L681">            entriesByRepo.put(m.name(), notesEntriesFor(m.dir(), previousTag));</span>
+<span class="fc" id="L682">        }</span>
+<span class="fc" id="L683">        List&lt;String&gt; shared = sharedByEveryMember(entriesByRepo);</span>
+<span class="fc bfc" id="L684" title="All 2 branches covered.">        if (!shared.isEmpty()) {</span>
+<span class="fc" id="L685">            md.append(&quot;\n## Across the working set\n\n&quot;);</span>
+<span class="fc bfc" id="L686" title="All 2 branches covered.">            for (String entry : shared) {</span>
+<span class="fc" id="L687">                md.append(entry).append('\n');</span>
+<span class="fc" id="L688">            }</span>
+        }
+
+<span class="fc" id="L691">        List&lt;String&gt; alignmentOnly = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L692" title="All 2 branches covered.">        for (ReleasingRepo m : allRepos()) {</span>
+<span class="fc" id="L693">            String previousTag = previousTags.get(m.name());</span>
+<span class="fc bfc" id="L694" title="All 2 branches covered.">            if (previousTag == null) {</span>
+<span class="fc" id="L695">                md.append(&quot;\n## &quot;).append(m.name()).append(' ')</span>
+<span class="fc" id="L696">                        .append(m.releaseVersion()).append(&quot;\n\n&quot;)</span>
+<span class="fc" id="L697">                        .append(&quot;- _First release of this member._\n&quot;);</span>
+<span class="fc" id="L698">                continue;</span>
+            }
+<span class="fc" id="L700">            List&lt;String&gt; entries = new ArrayList&lt;&gt;(entriesByRepo.get(m.name()));</span>
+<span class="fc" id="L701">            entries.removeAll(shared);</span>
+<span class="fc bfc" id="L702" title="All 2 branches covered.">            if (entries.isEmpty()) {</span>
+<span class="fc" id="L703">                alignmentOnly.add(m.name() + &quot; &quot; + m.releaseVersion());</span>
+            } else {
+<span class="fc" id="L705">                md.append(&quot;\n## &quot;).append(m.name()).append(' ')</span>
+<span class="fc" id="L706">                        .append(m.releaseVersion()).append(&quot;  ·  &quot;)</span>
+<span class="fc" id="L707">                        .append(previousTag).append(&quot; → &quot;)</span>
+<span class="fc" id="L708">                        .append(tagStyle.tagFor(m.releaseVersion()))</span>
+<span class="fc" id="L709">                        .append(&quot;\n\n&quot;);</span>
+<span class="fc bfc" id="L710" title="All 2 branches covered.">                for (String entry : entries) {</span>
+<span class="fc" id="L711">                    md.append(entry).append('\n');</span>
+<span class="fc" id="L712">                }</span>
+            }
+<span class="fc" id="L714">        }</span>
+<span class="fc bfc" id="L715" title="All 2 branches covered.">        if (!alignmentOnly.isEmpty()) {</span>
+            // These members did carry the shared change — by
+            // construction it is in every diffed repository — so claiming
+            // they moved for version alignment alone would be false.
+<span class="fc bfc" id="L719" title="All 2 branches covered.">            md.append(shared.isEmpty()</span>
+<span class="fc" id="L720">                            ? &quot;\nMoved for version alignment only: &quot;</span>
+<span class="fc" id="L721">                            : &quot;\nCarried only the change made across the working set: &quot;)</span>
+<span class="fc" id="L722">                    .append(String.join(&quot;, &quot;, alignmentOnly)).append(&quot;.\n&quot;);</span>
+        }
+        try {
+<span class="fc" id="L725">            Files.writeString(notesPath(), md.toString(),</span>
+                    StandardCharsets.UTF_8);
+<span class="nc" id="L727">        } catch (IOException e) {</span>
+<span class="nc" id="L728">            throw new MojoException(&quot;Mission notes write failed: &quot;</span>
+<span class="nc" id="L729">                    + e.getMessage(), e);</span>
+<span class="fc" id="L730">        }</span>
+<span class="fc" id="L731">    }</span>
+
+    /**
+     * The entries every diffed repository shares — a change made across
+     * the whole working set, such as a parent adoption or a hygiene
+     * sweep, which git records once per member.
+     *
+     * &lt;p&gt;Membership is exact: an entry qualifies only when it appears in
+     * &lt;em&gt;every&lt;/em&gt; repository that was diffed, which admits no judgment
+     * and cannot mistake a change shared by several members for one made
+     * to all. A single diffed repository yields nothing — its entries are
+     * its own news, not the working set's. Order follows the first
+     * repository's, so the hoisted section reads in commit order.
+     *
+     * &lt;p&gt;Static and pure for direct unit testing.
+     *
+     * @param entriesByRepo formatted entries per repository name, in
+     *                      release order
+     * @return the shared entries, first repository's order; empty when
+     *         fewer than two repositories were diffed or nothing is common
+     */
+    static List&lt;String&gt; sharedByEveryMember(
+            Map&lt;String, List&lt;String&gt;&gt; entriesByRepo) {
+<span class="fc bfc" id="L754" title="All 2 branches covered.">        if (entriesByRepo.size() &lt; 2) {</span>
+<span class="fc" id="L755">            return List.of();</span>
+        }
+<span class="fc" id="L757">        Iterator&lt;List&lt;String&gt;&gt; repos = entriesByRepo.values().iterator();</span>
+<span class="fc" id="L758">        List&lt;String&gt; shared = new ArrayList&lt;&gt;(repos.next());</span>
+<span class="fc bfc" id="L759" title="All 2 branches covered.">        while (repos.hasNext()) {</span>
+<span class="fc" id="L760">            shared.retainAll(repos.next());</span>
+        }
+<span class="fc" id="L762">        return shared;</span>
+    }
+
+    /**
+     * The narrative entries for one repository: commits between the
+     * previous release tag and HEAD, formatted by
+     * {@link #formatNotesEntries(String)}.
+     *
+     * @param dir         the repository directory
+     * @param previousTag the repository's previous release tag
+     * @return formatted entries, oldest last; empty when every commit
+     *         since the tag is mechanical
+     */
+    private List&lt;String&gt; notesEntriesFor(File dir, String previousTag) {
+        String raw;
+        try {
+<span class="fc" id="L778">            raw = ReleaseSupport.execCapture(dir, &quot;git&quot;, &quot;log&quot;,</span>
+                    previousTag + &quot;..HEAD&quot;, &quot;--no-merges&quot;,
+                    &quot;--pretty=format:%s%x1f%b%x1e&quot;);
+<span class="nc" id="L781">        } catch (Exception e) {</span>
+<span class="nc" id="L782">            throw new MojoException(&quot;Mission notes: cannot read &quot;</span>
+<span class="nc" id="L783">                    + dir.getName() + &quot; history since &quot; + previousTag</span>
+<span class="nc" id="L784">                    + &quot;: &quot; + e.getMessage(), e);</span>
+<span class="fc" id="L785">        }</span>
+<span class="fc" id="L786">        return formatNotesEntries(raw);</span>
+    }
+
+    /**
+     * Goal-authored hygiene subjects filtered from the notes on top of
+     * the release-cadence patterns: checkpoints, scaffold
+     * reconciliation, workspace alignment, and post-release manifest
+     * sync say nothing about what a release means to its consumers.
+     */
+<span class="fc" id="L795">    private static final java.util.regex.Pattern NOTES_MECHANICAL_PATTERN =</span>
+<span class="fc" id="L796">            java.util.regex.Pattern.compile(</span>
+                    &quot;^(checkpoint: .*&quot;
+                            + &quot;|scaffold: .*&quot;
+                            + &quot;|ws:scaffold.*&quot;
+                            + &quot;|workspace: .*&quot;
+                            + &quot;|chore: align upstream versions.*&quot;
+                            + &quot;|post-release: .*)$&quot;);
+
+    /** Trailer lines dropped from commit bodies in the notes. */
+<span class="fc" id="L805">    private static final java.util.regex.Pattern NOTES_TRAILER_PATTERN =</span>
+<span class="fc" id="L806">            java.util.regex.Pattern.compile(</span>
+                    &quot;^(Refs:|Fixes:|Co-[Aa]uthored-[Bb]y:|Signed-off-by:).*&quot;);
+
+    /**
+     * Format raw {@code git log} output (subject {@code US} body
+     * {@code RS}, as produced with
+     * {@code --pretty=format:%s%x1f%b%x1e}) into Markdown notes
+     * entries: one {@code - **subject**} bullet per non-mechanical
+     * commit, body lines indented beneath it with trailers and blank
+     * lines dropped. Static and pure for direct unit testing.
+     *
+     * @param raw the raw log output; {@code null} or blank yields no
+     *            entries
+     * @return formatted entries in log order
+     */
+    static List&lt;String&gt; formatNotesEntries(String raw) {
+<span class="fc" id="L822">        List&lt;String&gt; entries = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L823" title="All 4 branches covered.">        if (raw == null || raw.isBlank()) {</span>
+<span class="fc" id="L824">            return entries;</span>
+        }
+<span class="fc bfc" id="L826" title="All 2 branches covered.">        for (String commit : raw.split(&quot;\u001e&quot;)) {</span>
+<span class="fc" id="L827">            String[] parts = commit.split(&quot;\u001f&quot;, 2);</span>
+<span class="fc" id="L828">            String subject = parts[0].strip();</span>
+<span class="pc bpc" id="L829" title="1 of 2 branches missed.">            if (subject.isEmpty()</span>
+<span class="fc bfc" id="L830" title="All 2 branches covered.">                    || WsReleaseDraftMojo.isReleaseCadenceCommit(subject)</span>
+<span class="fc bfc" id="L831" title="All 2 branches covered.">                    || NOTES_MECHANICAL_PATTERN.matcher(subject).matches()) {</span>
+<span class="fc" id="L832">                continue;</span>
+            }
+<span class="fc" id="L834">            StringBuilder entry = new StringBuilder(&quot;- **&quot;)</span>
+<span class="fc" id="L835">                    .append(subject).append(&quot;**&quot;);</span>
+<span class="pc bpc" id="L836" title="1 of 2 branches missed.">            if (parts.length &gt; 1) {</span>
+<span class="fc bfc" id="L837" title="All 2 branches covered.">                for (String line : parts[1].split(&quot;\n&quot;)) {</span>
+<span class="fc" id="L838">                    String stripped = line.strip();</span>
+<span class="fc bfc" id="L839" title="All 2 branches covered.">                    if (stripped.isEmpty()</span>
+<span class="fc" id="L840">                            || NOTES_TRAILER_PATTERN.matcher(stripped)</span>
+<span class="fc bfc" id="L841" title="All 2 branches covered.">                                    .matches()) {</span>
+<span class="fc" id="L842">                        continue;</span>
+                    }
+                    // A quoted body's own headings would nest inside the
+                    // member sections — a merge commit's body did exactly
+                    // that in mission 7, splitting one member's news across
+                    // headings of its own. The text stays; only the heading
+                    // markers go.
+<span class="fc" id="L849">                    entry.append(&quot;\n  &quot;)</span>
+<span class="fc" id="L850">                            .append(stripped.replaceFirst(&quot;^#{1,6}\\s*&quot;, &quot;&quot;));</span>
+                }
+            }
+<span class="fc" id="L853">            entries.add(entry.toString());</span>
+        }
+<span class="fc" id="L855">        return entries;</span>
+    }
+
+    private String[] verifyCommand(List&lt;String&gt; launcher, boolean skipTests) {
+        // The release-mode signal for the workspace extension's
+        // intra-set version resolution (ike-issues#1019): bystanders
+        // bind to their released versions, version-passed members to
+        // reactor-current.
+<span class="fc" id="L863">        List&lt;String&gt; cmd = new ArrayList&lt;&gt;(launcher);</span>
+<span class="fc" id="L864">        cmd.addAll(List.of(&quot;-B&quot;, &quot;-ntp&quot;,</span>
+                &quot;clean&quot;, &quot;install&quot;, &quot;-P&quot;, &quot;release&quot;,
+                &quot;-Dike.workspace.release=true&quot;, &quot;-T&quot;, &quot;1&quot;));
+<span class="pc bpc" id="L867" title="1 of 2 branches missed.">        if (skipTests) {</span>
+<span class="fc" id="L868">            cmd.add(&quot;-DskipTests&quot;);</span>
+        }
+<span class="fc" id="L870">        return cmd.toArray(new String[0]);</span>
+    }
+
+    private String[] deployCommand(List&lt;String&gt; launcher) {
+<span class="fc" id="L874">        Set&lt;String&gt; selectors = new LinkedHashSet&lt;&gt;();</span>
+<span class="fc bfc" id="L875" title="All 2 branches covered.">        for (ReleasingRepo m : allRepos()) {</span>
+<span class="fc" id="L876">            selectors.add(&quot;:&quot; + m.artifactId());</span>
+<span class="fc" id="L877">        }</span>
+<span class="fc" id="L878">        List&lt;String&gt; cmd = new ArrayList&lt;&gt;(launcher);</span>
+<span class="fc" id="L879">        cmd.addAll(List.of(&quot;-B&quot;, &quot;-ntp&quot;, &quot;deploy&quot;,</span>
+<span class="fc" id="L880">                &quot;-pl&quot;, String.join(&quot;,&quot;, selectors),</span>
+                &quot;-P&quot;, &quot;release,signArtifacts&quot;,
+                &quot;-Dike.workspace.release=true&quot;, &quot;-T&quot;, &quot;1&quot;, &quot;-DskipTests&quot;));
+<span class="fc" id="L883">        return cmd.toArray(new String[0]);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.15.202606040825</span></div></body></html>

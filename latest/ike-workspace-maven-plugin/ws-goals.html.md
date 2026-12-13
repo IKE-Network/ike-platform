@@ -1,6 +1,6 @@
 ---
-date_published: 2026-12-11
-date_modified: 2026-12-11
+date_published: 2026-12-12
+date_modified: 2026-12-12
 canonical_url: https://ike.network/ike-platform/ike-workspace-maven-plugin/ws-goals.html
 ---
 
@@ -230,6 +230,8 @@ Pull then push across the workspace — the everyday "sync" operation: bring dow
 
 Between the pull and the push, this goal also refreshes local `main` from `origin/main` across the workspace via the same mechanism `ws:refresh-main` uses. This keeps local main coherent with the remote even on machines where Syncthing carries an out-of-band checkout.
 
+A failed pull in any repository stops the sync after the pull half: main is not refreshed, and nothing is pushed. The push half stops at the first failed push (`-DfailFast`). Either way the goal fails, naming the repository, and `ws꞉sync.md` records what each half did.
+
 ```
 mvn ws:sync
 ```
@@ -246,6 +248,8 @@ Each repository is pulled the least invasive way that takes its upstream’s com
 
 A pull that stops on a conflict is aborted, so no repository is left mid-rebase; the report names it and the conflicting files, with the pull to run by hand.
 
+Every repository is tried. When any pull failed (stopped and aborted, refused because the repository is mid-rebase or mid-merge, or a failed fetch) the goal then fails, naming each repository and why, after writing its report; a failed pull never ends `BUILD SUCCESS`. A repository with no upstream is reported, with the command that sets one, and does not fail the goal.
+
 ```
 mvn ws:pull
 ```
@@ -254,9 +258,11 @@ mvn ws:pull
 
 Push with a VCS-bridge catch-up preamble. When run from a workspace root, iterates every member of the working set in topological order and pushes each. When run from a single repository, operates on the current directory only.
 
+Every repository is tried, so one refused push does not hold the others back. When any push failed (refused by the remote, a remote with no repository behind it, or a non-fast-forward) the goal then fails, naming each repository with git’s reason and the push to retry by hand, after writing its report. A failed push never ends `BUILD SUCCESS`, so a script that checks the exit code never takes it as pushed. With `-DfailFast` the goal stops at the first failure, and the report names the repositories it did not get to. A repository with no remote of the name pushed to is reported as local only, not failed.
+
 ```
 mvn ws:push
-mvn ws:push -DskipUpToDate=false   # show "already up to date" lines
+mvn ws:push -DfailFast             # stop at the first failed push
 ```
 
 ### [#wscommit-draft--preview-a-workspace-wide-commit](#wscommit-draft--preview-a-workspace-wide-commit)ws:commit-draft — preview a workspace-wide commit

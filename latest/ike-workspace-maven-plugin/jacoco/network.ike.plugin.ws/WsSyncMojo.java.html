@@ -29,6 +29,10 @@ import java.util.Set;
  * Syncthing + independent-{@code .git} architecture where each machine
  * evolves its local main ref independently. See ike-issues#284.
  *
+ * &lt;p&gt;A failed pull in any repository stops the sync after the pull half:
+ * main is not refreshed and nothing is pushed, and the goal fails, naming
+ * the repository, after writing its report (IKE-Network/ike-issues#1467).
+ *
  * &lt;p&gt;The push half runs in fail-fast mode: a non-fast-forward (or any
  * other push failure) halts the goal with a clear error rather than
  * reporting partial success and continuing. This keeps the workspace
@@ -62,7 +66,7 @@ import java.util.Set;
 public class WsSyncMojo extends AbstractWorkspaceMojo {
 
     /** Creates this goal instance. */
-<span class="fc" id="L65">    public WsSyncMojo() {}</span>
+<span class="fc" id="L69">    public WsSyncMojo() {}</span>
 
     /**
      * Remote name to push to. Forwarded to the push half.
@@ -86,69 +90,88 @@ public class WsSyncMojo extends AbstractWorkspaceMojo {
 
     @Override
     protected WorkspaceReportSpec runGoal() throws MojoException {
-<span class="pc bpc" id="L89" title="1 of 4 branches missed.">        if (pullOnly &amp;&amp; pushOnly) {</span>
-<span class="nc" id="L90">            throw new MojoException(</span>
+<span class="pc bpc" id="L93" title="1 of 4 branches missed.">        if (pullOnly &amp;&amp; pushOnly) {</span>
+<span class="nc" id="L94">            throw new MojoException(</span>
                     &quot;-DpullOnly and -DpushOnly are mutually exclusive —&quot;
-<span class="nc" id="L92">                            + &quot; use &quot; + WsGoal.PULL.qualified() + &quot; or &quot;</span>
-<span class="nc" id="L93">                            + WsGoal.PUSH.qualified() + &quot; directly if you&quot;</span>
+<span class="nc" id="L96">                            + &quot; use &quot; + WsGoal.PULL.qualified() + &quot; or &quot;</span>
+<span class="nc" id="L97">                            + WsGoal.PUSH.qualified() + &quot; directly if you&quot;</span>
                             + &quot; want only one half&quot;);
         }
 
-<span class="fc" id="L97">        getLog().info(&quot;&quot;);</span>
-<span class="fc" id="L98">        getLog().info(header(&quot;Sync&quot;));</span>
-<span class="fc" id="L99">        getLog().info(&quot;══════════════════════════════════════════════════════════════&quot;);</span>
-<span class="fc" id="L100">        getLog().info(&quot;&quot;);</span>
+<span class="fc" id="L101">        getLog().info(&quot;&quot;);</span>
+<span class="fc" id="L102">        getLog().info(header(&quot;Sync&quot;));</span>
+<span class="fc" id="L103">        getLog().info(&quot;══════════════════════════════════════════════════════════════&quot;);</span>
+<span class="fc" id="L104">        getLog().info(&quot;&quot;);</span>
 
-<span class="fc" id="L102">        String pullPhaseBody = null;</span>
-<span class="fc" id="L103">        String pushPhaseBody = null;</span>
-<span class="fc" id="L104">        boolean pushFailed = false;</span>
-<span class="fc" id="L105">        String pushFailureMessage = null;</span>
+<span class="fc" id="L106">        String pullPhaseBody = null;</span>
+<span class="fc" id="L107">        String pushPhaseBody = null;</span>
+<span class="fc" id="L108">        boolean pullFailed = false;</span>
+<span class="fc" id="L109">        String pullFailureMessage = null;</span>
+<span class="fc" id="L110">        boolean pushFailed = false;</span>
+<span class="fc" id="L111">        String pushFailureMessage = null;</span>
 
-<span class="pc bpc" id="L107" title="1 of 2 branches missed.">        if (!pushOnly) {</span>
-<span class="fc" id="L108">            PullWorkspaceMojo pull = new PullWorkspaceMojo();</span>
-<span class="fc" id="L109">            pull.setLog(getLog());</span>
-<span class="fc" id="L110">            pull.manifest = this.manifest;</span>
-<span class="fc" id="L111">            pull.execute();</span>
+<span class="pc bpc" id="L113" title="1 of 2 branches missed.">        if (!pushOnly) {</span>
+<span class="fc" id="L114">            PullWorkspaceMojo pull = new PullWorkspaceMojo();</span>
+<span class="fc" id="L115">            pull.setLog(getLog());</span>
+<span class="fc" id="L116">            pull.manifest = this.manifest;</span>
+<span class="fc" id="L117">            boolean pullReportWritten = true;</span>
+            try {
+<span class="fc" id="L119">                pull.execute();</span>
+<span class="fc" id="L120">            } catch (MojoException e) {</span>
+                // #1467: a failed pull stops the sync here — no
+                // refresh-main, no push — and fails it once the sync
+                // report is written. Only a WorkspaceReportException
+                // wrote this run's ws:pull report; after any other
+                // failure the file on disk is a previous run's.
+<span class="fc" id="L126">                pullFailed = true;</span>
+<span class="fc" id="L127">                pullFailureMessage = e.getMessage();</span>
+<span class="fc" id="L128">                pullReportWritten = e instanceof WorkspaceReportException;</span>
+<span class="fc" id="L129">            }</span>
             // The child mojo wrote its own ws:pull.md report — read it
             // back so the sync report can inline the per-subproject
             // detail (#542). Failing to read is non-fatal: the child
             // report still exists on disk for the user to inspect.
-<span class="fc" id="L116">            pullPhaseBody = readChildReport(WsGoal.PULL);</span>
+<span class="pc bpc" id="L134" title="1 of 2 branches missed.">            pullPhaseBody = pullReportWritten</span>
+<span class="pc" id="L135">                    ? readChildReport(WsGoal.PULL) : null;</span>
 
             // Refresh local main from origin/main between pull and push,
             // so a feature-branch sync also keeps main coherent. Skipped
             // on push-only, where the user has explicitly opted out of
             // any pull-side work. See ike-issues#284.
-<span class="fc bfc" id="L122" title="All 2 branches covered.">            if (isWorkspaceMode()) {</span>
-<span class="fc" id="L123">                WorkspaceGraph graph = loadGraph();</span>
-<span class="fc" id="L124">                File root = workspaceRoot();</span>
-<span class="fc" id="L125">                Set&lt;String&gt; targets = graph.manifest().subprojects().keySet();</span>
-<span class="fc" id="L126">                List&lt;String&gt; sorted = graph.topologicalSort(</span>
+<span class="fc bfc" id="L141" title="All 4 branches covered.">            if (!pullFailed &amp;&amp; isWorkspaceMode()) {</span>
+<span class="fc" id="L142">                WorkspaceGraph graph = loadGraph();</span>
+<span class="fc" id="L143">                File root = workspaceRoot();</span>
+<span class="fc" id="L144">                Set&lt;String&gt; targets = graph.manifest().subprojects().keySet();</span>
+<span class="fc" id="L145">                List&lt;String&gt; sorted = graph.topologicalSort(</span>
                         new LinkedHashSet&lt;&gt;(targets));
-<span class="fc" id="L128">                RefreshMainSupport.refreshOrThrow(root, sorted, &quot;main&quot;, getLog());</span>
+<span class="fc" id="L147">                RefreshMainSupport.refreshOrThrow(root, sorted, &quot;main&quot;, getLog());</span>
             }
         }
 
-<span class="fc bfc" id="L132" title="All 2 branches covered.">        if (!pullOnly) {</span>
-<span class="fc" id="L133">            PushMojo push = new PushMojo();</span>
-<span class="fc" id="L134">            push.setLog(getLog());</span>
-<span class="fc" id="L135">            push.manifest = this.manifest;</span>
-<span class="fc" id="L136">            push.remote = this.remote;</span>
-<span class="fc" id="L137">            push.failFast = true;</span>
+<span class="fc bfc" id="L151" title="All 4 branches covered.">        if (!pullOnly &amp;&amp; !pullFailed) {</span>
+<span class="fc" id="L152">            PushMojo push = new PushMojo();</span>
+<span class="fc" id="L153">            push.setLog(getLog());</span>
+<span class="fc" id="L154">            push.manifest = this.manifest;</span>
+<span class="fc" id="L155">            push.remote = this.remote;</span>
+<span class="fc" id="L156">            push.failFast = true;</span>
+<span class="fc" id="L157">            boolean pushReportWritten = true;</span>
             try {
-<span class="fc" id="L139">                push.execute();</span>
-<span class="nc" id="L140">            } catch (MojoException e) {</span>
-                // failFast=true means the push half hard-fails on any
+<span class="fc" id="L159">                push.execute();</span>
+<span class="nc" id="L160">            } catch (MojoException e) {</span>
+                // failFast=true means the push half stops at the first
                 // subproject error. We still want to emit a sync report
                 // that surfaces what happened on the pull side and the
                 // push failure message, so we capture and rethrow after
                 // writing.
-<span class="nc" id="L146">                pushFailed = true;</span>
-<span class="nc" id="L147">                pushFailureMessage = e.getMessage();</span>
-<span class="fc" id="L148">            }</span>
-            // Try to read the push report even when the push failed —
-            // the child mojo writes its report before any throw.
-<span class="fc" id="L151">            pushPhaseBody = readChildReport(WsGoal.PUSH);</span>
+<span class="nc" id="L166">                pushFailed = true;</span>
+<span class="nc" id="L167">                pushFailureMessage = e.getMessage();</span>
+<span class="nc" id="L168">                pushReportWritten = e instanceof WorkspaceReportException;</span>
+<span class="fc" id="L169">            }</span>
+            // Read the push report even when the push failed: a failed
+            // push writes its report before it throws (#1467); any other
+            // failure leaves a previous run's file, which is not read.
+<span class="pc bpc" id="L173" title="1 of 2 branches missed.">            pushPhaseBody = pushReportWritten</span>
+<span class="pc" id="L174">                    ? readChildReport(WsGoal.PUSH) : null;</span>
         }
 
         // PostMutationSync re-derives workspace.yaml depends-on from POM
@@ -159,35 +182,43 @@ public class WsSyncMojo extends AbstractWorkspaceMojo {
         // fail, push the root again so the re-derived manifest reaches
         // origin in the same sync rather than waiting for the next one
         // (#774).
-<span class="fc bfc" id="L162" title="All 2 branches covered.">        if (isWorkspaceMode()) {</span>
-<span class="fc" id="L163">            File root = workspaceRoot();</span>
-<span class="fc" id="L164">            boolean manifestCommitted =</span>
-<span class="fc" id="L165">                    PostMutationSync.refresh(root, getLog());</span>
-<span class="pc bpc" id="L166" title="5 of 6 branches missed.">            if (manifestCommitted &amp;&amp; !pullOnly &amp;&amp; !pushFailed) {</span>
-<span class="nc" id="L167">                VcsOperations.pushSafe(root, getLog(), remote,</span>
-<span class="nc" id="L168">                        VcsOperations.currentBranch(root));</span>
+<span class="fc bfc" id="L185" title="All 4 branches covered.">        if (isWorkspaceMode() &amp;&amp; !pullFailed) {</span>
+<span class="fc" id="L186">            File root = workspaceRoot();</span>
+<span class="fc" id="L187">            boolean manifestCommitted =</span>
+<span class="fc" id="L188">                    PostMutationSync.refresh(root, getLog());</span>
+<span class="pc bpc" id="L189" title="5 of 6 branches missed.">            if (manifestCommitted &amp;&amp; !pullOnly &amp;&amp; !pushFailed) {</span>
+                // #1467: this push is part of the sync — its failure
+                // leaves the root's manifest commit local only, and fails
+                // the sync like any other push failure.
+<span class="nc" id="L193">                String branch = VcsOperations.currentBranch(root);</span>
+                try {
+<span class="nc" id="L195">                    VcsOperations.push(root, getLog(), remote, branch);</span>
+<span class="nc" id="L196">                } catch (MojoException e) {</span>
+<span class="nc" id="L197">                    pushFailed = true;</span>
+<span class="nc" id="L198">                    pushFailureMessage = WsGoal.SYNC.qualified()</span>
+                            + &quot;: workspace root — push of the re-derived &quot;
+                            + &quot;workspace.yaml commit failed: &quot;
+<span class="nc" id="L201">                            + PushMojo.pushFailureCause(e.getMessage())</span>
+                            + &quot;\nRetry once the cause is fixed:\n  git push &quot;
+                            + remote + &quot; &quot; + branch;
+<span class="nc" id="L204">                }</span>
             }
         }
 
-<span class="fc" id="L172">        String body = buildSyncReport(pullPhaseBody, pushPhaseBody,</span>
+<span class="fc" id="L208">        String body = buildSyncReport(pullPhaseBody, pushPhaseBody,</span>
+                pullFailed, pullFailureMessage,
                 pushFailed, pushFailureMessage);
 
-<span class="pc bpc" id="L175" title="1 of 2 branches missed.">        if (pushFailed) {</span>
-            // Re-throw so the build reflects the failure — the report
-            // body is written by AbstractWorkspaceMojo.execute() only
-            // on success. Emit the sync report manually first so the
-            // user still has the combined audit trail.
-            try {
-<span class="nc" id="L181">                WorkspaceReport.write(resolveWorkingSet().root(),</span>
-<span class="nc" id="L182">                        WsGoal.SYNC.qualified(), body, getLog());</span>
-<span class="nc" id="L183">            } catch (MojoException writeException) {</span>
-<span class="nc" id="L184">                getLog().debug(&quot;Could not write sync report on failure: &quot;</span>
-<span class="nc" id="L185">                        + writeException.getMessage());</span>
-<span class="nc" id="L186">            }</span>
-<span class="nc" id="L187">            throw new MojoException(pushFailureMessage);</span>
+<span class="pc bpc" id="L212" title="1 of 4 branches missed.">        if (pullFailed || pushFailed) {</span>
+            // Fail the build, writing the combined sync report first
+            // (WorkspaceReportException, #935) so the user still has the
+            // audit trail of what each half did.
+<span class="fc" id="L216">            throw new WorkspaceReportException(</span>
+<span class="pc bpc" id="L217" title="1 of 2 branches missed.">                    pullFailed ? pullFailureMessage : pushFailureMessage,</span>
+                    new WorkspaceReportSpec(WsGoal.SYNC, body));
         }
 
-<span class="fc" id="L190">        return new WorkspaceReportSpec(WsGoal.SYNC, body);</span>
+<span class="fc" id="L221">        return new WorkspaceReportSpec(WsGoal.SYNC, body);</span>
     }
 
     /**
@@ -198,14 +229,14 @@ public class WsSyncMojo extends AbstractWorkspaceMojo {
      */
     private String readChildReport(WsGoal childGoal) {
         try {
-<span class="fc" id="L201">            Path reportFile = WorkspaceReport.reportPath(</span>
-<span class="fc" id="L202">                    resolveWorkingSet().root(), childGoal.qualified());</span>
-<span class="pc bpc" id="L203" title="1 of 2 branches missed.">            if (!Files.isRegularFile(reportFile)) return null;</span>
-<span class="fc" id="L204">            return Files.readString(reportFile, StandardCharsets.UTF_8);</span>
-<span class="nc" id="L205">        } catch (IOException | MojoException e) {</span>
-<span class="nc" id="L206">            getLog().debug(&quot;Could not read child report for &quot;</span>
-<span class="nc" id="L207">                    + childGoal + &quot;: &quot; + e.getMessage());</span>
-<span class="nc" id="L208">            return null;</span>
+<span class="fc" id="L232">            Path reportFile = WorkspaceReport.reportPath(</span>
+<span class="fc" id="L233">                    resolveWorkingSet().root(), childGoal.qualified());</span>
+<span class="pc bpc" id="L234" title="1 of 2 branches missed.">            if (!Files.isRegularFile(reportFile)) return null;</span>
+<span class="fc" id="L235">            return Files.readString(reportFile, StandardCharsets.UTF_8);</span>
+<span class="nc" id="L236">        } catch (IOException | MojoException e) {</span>
+<span class="nc" id="L237">            getLog().debug(&quot;Could not read child report for &quot;</span>
+<span class="nc" id="L238">                    + childGoal + &quot;: &quot; + e.getMessage());</span>
+<span class="nc" id="L239">            return null;</span>
         }
     }
 
@@ -218,34 +249,52 @@ public class WsSyncMojo extends AbstractWorkspaceMojo {
      * absorbed into a one-line summary.
      */
     private String buildSyncReport(String pullBody, String pushBody,
+                                    boolean pullFailed,
+                                    String pullFailureMessage,
                                     boolean pushFailed,
                                     String pushFailureMessage) {
-<span class="fc" id="L223">        StringBuilder out = new StringBuilder();</span>
+<span class="fc" id="L256">        StringBuilder out = new StringBuilder();</span>
 
-<span class="pc bpc" id="L225" title="1 of 2 branches missed.">        if (pushOnly) {</span>
-<span class="nc" id="L226">            out.append(&quot;## Pull phase\n\n_skipped (`-DpushOnly`)_\n\n&quot;);</span>
-        } else {
-<span class="fc" id="L228">            out.append(&quot;## Pull phase\n\n&quot;);</span>
-<span class="fc" id="L229">            out.append(stripChildHeader(pullBody,</span>
-                    &quot;_ws:pull.md not available — see the workspace root for the child report._&quot;));
-<span class="fc" id="L231">            out.append(&quot;\n\n&quot;);</span>
+<span class="pc bpc" id="L258" title="1 of 4 branches missed.">        if (pullFailed || pushFailed) {</span>
+<span class="fc" id="L259">            out.append(&quot;&gt; ⚠️ **Sync failed** — the &quot;)</span>
+<span class="pc bpc" id="L260" title="1 of 2 branches missed.">                    .append(pullFailed ? &quot;pull&quot; : &quot;push&quot;)</span>
+<span class="fc" id="L261">                    .append(&quot; half failed&quot;)</span>
+<span class="pc bpc" id="L262" title="1 of 2 branches missed.">                    .append(pullFailed ? &quot;; main was not refreshed and &quot;</span>
+<span class="nc" id="L263">                            + &quot;nothing was pushed&quot; : &quot;&quot;)</span>
+<span class="fc" id="L264">                    .append(&quot;. The goal failed.\n\n&quot;);</span>
         }
 
-<span class="fc bfc" id="L234" title="All 2 branches covered.">        if (pullOnly) {</span>
-<span class="fc" id="L235">            out.append(&quot;## Push phase\n\n_skipped (`-DpullOnly`)_\n\n&quot;);</span>
+<span class="pc bpc" id="L267" title="1 of 2 branches missed.">        if (pushOnly) {</span>
+<span class="nc" id="L268">            out.append(&quot;## Pull phase\n\n_skipped (`-DpushOnly`)_\n\n&quot;);</span>
         } else {
-<span class="fc" id="L237">            out.append(&quot;## Push phase\n\n&quot;);</span>
-<span class="pc bpc" id="L238" title="1 of 2 branches missed.">            if (pushFailed) {</span>
-<span class="nc" id="L239">                out.append(&quot;**Push failed** — `&quot;)</span>
-<span class="nc" id="L240">                        .append(pushFailureMessage)</span>
-<span class="nc" id="L241">                        .append(&quot;`\n\n&quot;);</span>
+<span class="fc" id="L270">            out.append(&quot;## Pull phase\n\n&quot;);</span>
+<span class="fc bfc" id="L271" title="All 2 branches covered.">            if (pullFailed) {</span>
+<span class="fc" id="L272">                out.append(&quot;**Pull failed**\n\n```\n&quot;)</span>
+<span class="fc" id="L273">                        .append(pullFailureMessage)</span>
+<span class="fc" id="L274">                        .append(&quot;\n```\n\n&quot;);</span>
             }
-<span class="fc" id="L243">            out.append(stripChildHeader(pushBody,</span>
-                    &quot;_ws:push.md not available — see the workspace root for the child report._&quot;));
-<span class="fc" id="L245">            out.append(&quot;\n&quot;);</span>
+<span class="fc" id="L276">            out.append(stripChildHeader(pullBody,</span>
+                    &quot;_ws:pull.md not available — see the workspace root for the child report._&quot;));
+<span class="fc" id="L278">            out.append(&quot;\n\n&quot;);</span>
         }
 
-<span class="fc" id="L248">        return out.toString();</span>
+<span class="fc bfc" id="L281" title="All 2 branches covered.">        if (pullOnly) {</span>
+<span class="fc" id="L282">            out.append(&quot;## Push phase\n\n_skipped (`-DpullOnly`)_\n\n&quot;);</span>
+<span class="fc bfc" id="L283" title="All 2 branches covered.">        } else if (pullFailed) {</span>
+<span class="fc" id="L284">            out.append(&quot;## Push phase\n\n_skipped — the pull failed_\n\n&quot;);</span>
+        } else {
+<span class="fc" id="L286">            out.append(&quot;## Push phase\n\n&quot;);</span>
+<span class="pc bpc" id="L287" title="1 of 2 branches missed.">            if (pushFailed) {</span>
+<span class="nc" id="L288">                out.append(&quot;**Push failed**\n\n```\n&quot;)</span>
+<span class="nc" id="L289">                        .append(pushFailureMessage)</span>
+<span class="nc" id="L290">                        .append(&quot;\n```\n\n&quot;);</span>
+            }
+<span class="fc" id="L292">            out.append(stripChildHeader(pushBody,</span>
+                    &quot;_ws:push.md not available — see the workspace root for the child report._&quot;));
+<span class="fc" id="L294">            out.append(&quot;\n&quot;);</span>
+        }
+
+<span class="fc" id="L297">        return out.toString();</span>
     }
 
     /**
@@ -256,13 +305,13 @@ public class WsSyncMojo extends AbstractWorkspaceMojo {
      * Returns the {@code fallback} text when {@code body} is null.
      */
     private static String stripChildHeader(String body, String fallback) {
-<span class="pc bpc" id="L259" title="1 of 2 branches missed.">        if (body == null) return fallback;</span>
+<span class="pc bpc" id="L308" title="1 of 2 branches missed.">        if (body == null) return fallback;</span>
         // The child report starts with `# ws:pull\n_&lt;timestamp&gt;_\n\n`
         // (or push). Drop the H1 + timestamp blank line so the body
         // can nest under the sync report's phase header.
-<span class="fc" id="L263">        int firstBlank = body.indexOf(&quot;\n\n&quot;);</span>
-<span class="pc bpc" id="L264" title="1 of 2 branches missed.">        if (firstBlank &lt; 0) return body;</span>
-<span class="fc" id="L265">        return body.substring(firstBlank + 2);</span>
+<span class="fc" id="L312">        int firstBlank = body.indexOf(&quot;\n\n&quot;);</span>
+<span class="pc bpc" id="L313" title="1 of 2 branches missed.">        if (firstBlank &lt; 0) return body;</span>
+<span class="fc" id="L314">        return body.substring(firstBlank + 2);</span>
     }
 }
 </pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.15.202606040825</span></div></body></html>

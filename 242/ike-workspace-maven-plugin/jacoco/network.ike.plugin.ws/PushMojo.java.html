@@ -1,0 +1,603 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang=""><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="stylesheet" href="jacoco-resources/ike-theme.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>PushMojo.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><a href="../index.html" style="font-weight:bold;margin-right:8px">← Project Site</a> | <span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">IKE Workspace Maven Plugin</a> &gt; <a href="index.source.html" class="el_package">network.ike.plugin.ws</a> &gt; <span class="el_source">PushMojo.java</span></div><h1>PushMojo.java</h1><pre class="source lang-java linenums">package network.ike.plugin.ws;
+
+import network.ike.plugin.support.GoalReportBuilder;
+import network.ike.plugin.ws.vcs.VcsOperations;
+import network.ike.plugin.ws.vcs.VcsState;
+import network.ike.workspace.WorkingSet;
+import org.apache.maven.api.plugin.MojoException;
+import org.apache.maven.api.plugin.annotations.Mojo;
+import org.apache.maven.api.plugin.annotations.Parameter;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Push with a VCS bridge catch-up preamble.
+ *
+ * &lt;p&gt;When run from a workspace root (where {@code workspace.yaml} exists),
+ * iterates the workspace's subprojects and root and pushes each. When run
+ * from a single repository, operates on that repository only. The scope is
+ * resolved via {@link #resolveWorkingSet()} (ike-issues#611).
+ *
+ * &lt;p&gt;Every repository is tried, so one refused push does not hold the
+ * others back. When any push failed the goal then fails, naming each
+ * repository that failed with git's reason, after writing its report — a
+ * failed push never ends {@code BUILD SUCCESS}, so a script that checks
+ * the exit code never takes it as pushed (IKE-Network/ike-issues#1467).
+ *
+ * &lt;p&gt;Usage:
+ * &lt;pre&gt;{@code
+ * mvn ws:push
+ * }&lt;/pre&gt;
+ */
+@Mojo(name = &quot;push&quot;, projectRequired = false, aggregator = true)
+public class PushMojo extends AbstractWorkspaceMojo {
+
+    /** Creates this goal instance. */
+<span class="fc" id="L39">    public PushMojo() {}</span>
+
+    /**
+     * Remote name to push to.
+     */
+    @Parameter(property = &quot;remote&quot;, defaultValue = &quot;origin&quot;)
+    String remote;
+
+    /**
+     * When {@code true}, the first push failure (e.g. non-fast-forward,
+     * authentication error) stops the goal: the members after it are not
+     * attempted and are reported as such. Default {@code false} tries
+     * every member, so the others still push. Either way a failed push
+     * fails the goal, after its report is written
+     * (IKE-Network/ike-issues#1467). {@link WsSyncMojo} sets this to
+     * {@code true} so a non-fast-forward leaves the workspace in a known
+     * state for the user to resolve.
+     */
+    @Parameter(property = &quot;failFast&quot;, defaultValue = &quot;false&quot;)
+    boolean failFast;
+
+    /**
+     * Restrict the push to members currently on {@code feature/&lt;name&gt;}.
+     *
+     * &lt;p&gt;Without it every member of the working set is pushed, including the
+     * workspace root — which fails outright for a contributor with read-only
+     * access to the aggregator repository, taking the whole goal down with
+     * it. Scoping to a feature branch pushes only the repositories that
+     * actually carry the work.
+     *
+     * &lt;p&gt;Members on any other branch are reported as out-of-scope rather
+     * than silently omitted, so the summary still accounts for every member.
+     */
+    @Parameter(property = &quot;feature&quot;)
+    String feature;
+
+    @Override
+    protected WorkspaceReportSpec runGoal() throws MojoException {
+<span class="fc" id="L77">        WorkingSet workingSet = resolveWorkingSet();</span>
+
+<span class="pc bpc" id="L79" title="3 of 4 branches missed.">        String featureBranch = (feature == null || feature.isBlank())</span>
+<span class="fc" id="L80">                ? null</span>
+<span class="pc" id="L81">                : FeatureScope.branchFor(validateFeatureName(feature).value());</span>
+
+<span class="fc" id="L83">        getLog().info(&quot;&quot;);</span>
+<span class="fc" id="L84">        getLog().info(header(&quot;Push&quot;));</span>
+<span class="fc" id="L85">        getLog().info(&quot;══════════════════════════════════════════════════════════════&quot;);</span>
+<span class="pc bpc" id="L86" title="1 of 2 branches missed.">        if (featureBranch != null) {</span>
+<span class="nc" id="L87">            getLog().info(&quot;  Scope: members on &quot; + featureBranch);</span>
+        }
+<span class="fc" id="L89">        getLog().info(&quot;&quot;);</span>
+
+<span class="fc" id="L91">        List&lt;PushRow&gt; rows = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L92">        boolean stopped = false;</span>
+<span class="fc bfc" id="L93" title="All 2 branches covered.">        for (WorkingSet.Member member : workingSet.members()) {</span>
+<span class="fc" id="L94">            File dir = member.directory().toFile();</span>
+<span class="fc bfc" id="L95" title="All 2 branches covered.">            String label = workingSet.isWorkspace()</span>
+<span class="fc bfc" id="L96" title="All 2 branches covered.">                    &amp;&amp; member.directory().equals(workingSet.root())</span>
+<span class="fc" id="L97">                    ? &quot;workspace root&quot; : member.name();</span>
+<span class="fc bfc" id="L98" title="All 2 branches covered.">            if (!new File(dir, &quot;.git&quot;).exists()) {</span>
+<span class="fc" id="L99">                getLog().debug(member.name() + &quot; — not cloned, skipping&quot;);</span>
+<span class="fc" id="L100">                rows.add(PushRow.notCloned(member.name()));</span>
+<span class="fc" id="L101">                continue;</span>
+            }
+<span class="fc bfc" id="L103" title="All 2 branches covered.">            if (stopped) {</span>
+<span class="fc" id="L104">                rows.add(PushRow.notAttempted(label));</span>
+<span class="fc" id="L105">                continue;</span>
+            }
+<span class="pc bpc" id="L107" title="1 of 2 branches missed.">            if (featureBranch != null) {</span>
+<span class="nc" id="L108">                String current = VcsOperations.currentBranch(dir);</span>
+<span class="nc bnc" id="L109" title="All 2 branches missed.">                if (!featureBranch.equals(current)) {</span>
+<span class="nc" id="L110">                    getLog().info(&quot;  · &quot; + label + &quot; — on &quot; + current</span>
+                            + &quot;, not &quot; + featureBranch + &quot;, skipping&quot;);
+<span class="nc" id="L112">                    rows.add(PushRow.outOfScope(label, current));</span>
+<span class="nc" id="L113">                    continue;</span>
+                }
+            }
+<span class="fc" id="L116">            PushRow row = pushOne(dir, label,</span>
+<span class="fc" id="L117">                    member.directory().equals(workingSet.root()));</span>
+<span class="fc" id="L118">            rows.add(row);</span>
+<span class="fc bfc" id="L119" title="All 4 branches covered.">            if (failFast &amp;&amp; row.outcome == Outcome.FAILED) {</span>
+<span class="fc" id="L120">                stopped = true;</span>
+            }
+<span class="fc" id="L122">        }</span>
+
+<span class="fc bfc" id="L124" title="All 2 branches covered.">        int pushed = (int) rows.stream().filter(r -&gt; r.outcome == Outcome.PUSHED).count();</span>
+<span class="fc bfc" id="L125" title="All 2 branches covered.">        int upToDate = (int) rows.stream().filter(r -&gt; r.outcome == Outcome.UP_TO_DATE).count();</span>
+<span class="fc bfc" id="L126" title="All 2 branches covered.">        int skipped = (int) rows.stream().filter(r -&gt; r.outcome == Outcome.NOT_CLONED).count();</span>
+<span class="fc" id="L127">        int noRemote = (int) rows.stream()</span>
+<span class="fc bfc" id="L128" title="All 2 branches covered.">                .filter(r -&gt; r.outcome == Outcome.NO_REMOTE).count();</span>
+<span class="fc" id="L129">        int outOfScope = (int) rows.stream()</span>
+<span class="pc bpc" id="L130" title="1 of 2 branches missed.">                .filter(r -&gt; r.outcome == Outcome.OUT_OF_SCOPE).count();</span>
+<span class="fc bfc" id="L131" title="All 2 branches covered.">        int failed = (int) rows.stream().filter(r -&gt; r.outcome == Outcome.FAILED).count();</span>
+<span class="fc" id="L132">        int notAttempted = (int) rows.stream()</span>
+<span class="fc bfc" id="L133" title="All 2 branches covered.">                .filter(r -&gt; r.outcome == Outcome.NOT_ATTEMPTED).count();</span>
+<span class="fc" id="L134">        int uncommitted = (int) rows.stream().filter(r -&gt; r.uncommittedWorkLeft).count();</span>
+
+<span class="fc" id="L136">        getLog().info(&quot;&quot;);</span>
+<span class="fc" id="L137">        StringBuilder summary = new StringBuilder();</span>
+<span class="fc" id="L138">        summary.append(pushed).append(&quot; pushed&quot;);</span>
+<span class="fc bfc" id="L139" title="All 2 branches covered.">        if (upToDate &gt; 0) summary.append(&quot;, &quot;).append(upToDate).append(&quot; up-to-date&quot;);</span>
+<span class="fc bfc" id="L140" title="All 2 branches covered.">        if (skipped &gt; 0) summary.append(&quot;, &quot;).append(skipped).append(&quot; skipped&quot;);</span>
+<span class="fc bfc" id="L141" title="All 2 branches covered.">        if (noRemote &gt; 0) {</span>
+<span class="fc" id="L142">            summary.append(&quot;, &quot;).append(noRemote).append(&quot; without '&quot;)</span>
+<span class="fc" id="L143">                    .append(remote).append(&quot;' remote&quot;);</span>
+        }
+<span class="pc bpc" id="L145" title="1 of 2 branches missed.">        if (outOfScope &gt; 0) {</span>
+<span class="nc" id="L146">            summary.append(&quot;, &quot;).append(outOfScope)</span>
+<span class="nc" id="L147">                    .append(&quot; not on feature branch&quot;);</span>
+        }
+<span class="pc bpc" id="L149" title="1 of 2 branches missed.">        if (uncommitted &gt; 0) {</span>
+<span class="nc" id="L150">            summary.append(&quot;, &quot;).append(uncommitted)</span>
+<span class="nc" id="L151">                    .append(&quot; with uncommitted changes&quot;);</span>
+        }
+<span class="fc bfc" id="L153" title="All 2 branches covered.">        if (failed &gt; 0) summary.append(&quot;, &quot;).append(failed).append(&quot; failed&quot;);</span>
+<span class="fc bfc" id="L154" title="All 2 branches covered.">        if (notAttempted &gt; 0) {</span>
+<span class="fc" id="L155">            summary.append(&quot;, &quot;).append(notAttempted)</span>
+<span class="fc" id="L156">                    .append(&quot; not attempted&quot;);</span>
+        }
+<span class="fc" id="L158">        getLog().info(&quot;  Done: &quot; + summary);</span>
+<span class="fc" id="L159">        getLog().info(&quot;&quot;);</span>
+
+<span class="fc" id="L161">        String report = buildPushReport(rows, summary.toString());</span>
+<span class="fc bfc" id="L162" title="All 2 branches covered.">        if (failed &gt; 0) {</span>
+            // #1467: every member has had its push (or, under failFast, the
+            // walk stopped at the first failure). A failed push must fail
+            // the goal — a script checking the exit code would otherwise
+            // take it as pushed — and the report is written first, so the
+            // on-disk ws:push report is this run's (#935).
+<span class="fc" id="L168">            List&lt;PushRow&gt; failures = rows.stream()</span>
+<span class="fc bfc" id="L169" title="All 2 branches covered.">                    .filter(r -&gt; r.outcome == Outcome.FAILED).toList();</span>
+<span class="fc" id="L170">            int attempted = pushed + upToDate + failed;</span>
+<span class="fc" id="L171">            String banner = &quot;&gt; ⚠️ **Push failed** — &quot; + failed + &quot; of &quot;</span>
+<span class="fc bfc" id="L172" title="All 2 branches covered.">                    + attempted + &quot; repositor&quot; + (attempted == 1 ? &quot;y&quot; : &quot;ies&quot;)</span>
+                    + &quot; failed to push&quot;
+<span class="fc bfc" id="L174" title="All 2 branches covered.">                    + (notAttempted &gt; 0 ? &quot;; &quot; + notAttempted</span>
+<span class="fc" id="L175">                        + &quot; not attempted (`-DfailFast`)&quot; : &quot;&quot;)</span>
+                    + &quot;. The goal failed; see **Failures** below.\n\n&quot;;
+<span class="fc" id="L177">            throw new WorkspaceReportException(</span>
+<span class="fc" id="L178">                    failureMessage(failures, attempted, rows),</span>
+                    new WorkspaceReportSpec(WsGoal.PUSH, banner + report));
+        }
+
+<span class="fc" id="L182">        return new WorkspaceReportSpec(WsGoal.PUSH, report);</span>
+    }
+
+    /**
+     * The goal's failure message: each repository whose push failed, with
+     * git's reason, then the commands to retry them by hand, and — under
+     * {@code -DfailFast} — the members the goal did not get to.
+     *
+     * @param failures  the failed rows, in push order
+     * @param attempted how many members a push was attempted for
+     * @param rows      every row, for the not-attempted members
+     * @return the message Maven shows as the build error
+     */
+    private String failureMessage(List&lt;PushRow&gt; failures, int attempted,
+                                  List&lt;PushRow&gt; rows) {
+<span class="fc" id="L197">        StringBuilder sb = new StringBuilder();</span>
+<span class="fc" id="L198">        sb.append(WsGoal.PUSH.qualified()).append(&quot;: &quot;)</span>
+<span class="fc" id="L199">                .append(failures.size()).append(&quot; of &quot;).append(attempted)</span>
+<span class="fc bfc" id="L200" title="All 2 branches covered.">                .append(attempted == 1 ? &quot; repository&quot; : &quot; repositories&quot;)</span>
+<span class="fc" id="L201">                .append(&quot; failed to push:&quot;);</span>
+<span class="fc bfc" id="L202" title="All 2 branches covered.">        for (PushRow r : failures) {</span>
+<span class="fc" id="L203">            sb.append(&quot;\n  ✗ &quot;).append(r.label)</span>
+<span class="fc" id="L204">                    .append(onBranch(r.branch)).append(&quot;: &quot;)</span>
+<span class="fc" id="L205">                    .append(pushFailureCause(r.failureMessage));</span>
+<span class="fc" id="L206">        }</span>
+<span class="fc" id="L207">        List&lt;String&gt; notAttempted = rows.stream()</span>
+<span class="fc bfc" id="L208" title="All 2 branches covered.">                .filter(r -&gt; r.outcome == Outcome.NOT_ATTEMPTED)</span>
+<span class="fc" id="L209">                .map(PushRow::label).toList();</span>
+<span class="fc bfc" id="L210" title="All 2 branches covered.">        if (!notAttempted.isEmpty()) {</span>
+<span class="fc" id="L211">            sb.append(&quot;\n  Stopped at the first failure (-DfailFast); not attempted: &quot;)</span>
+<span class="fc" id="L212">                    .append(String.join(&quot;, &quot;, notAttempted));</span>
+        }
+<span class="fc" id="L214">        sb.append(&quot;\nRetry once the cause is fixed:&quot;);</span>
+<span class="fc bfc" id="L215" title="All 2 branches covered.">        for (PushRow r : failures) {</span>
+<span class="fc" id="L216">            sb.append(&quot;\n  &quot;).append(r.retryCommand);</span>
+<span class="fc" id="L217">        }</span>
+<span class="fc" id="L218">        return sb.toString();</span>
+    }
+
+    /**
+     * {@code &quot; (main)&quot;} for a repository's branch, or nothing when it has
+     * none to name (detached, or unreadable).
+     *
+     * @param branch the branch, as the row recorded it
+     * @return the branch in parentheses, with a leading space, or empty
+     */
+    static String onBranch(String branch) {
+<span class="pc bpc" id="L229" title="1 of 4 branches missed.">        return branch == null || branch.isBlank() || &quot;?&quot;.equals(branch)</span>
+<span class="pc bpc" id="L230" title="2 of 4 branches missed.">                || &quot;—&quot;.equals(branch) ? &quot;&quot; : &quot; (&quot; + branch + &quot;)&quot;;</span>
+    }
+
+    /**
+     * Why a push failed, in a line: git's own {@code remote:},
+     * {@code fatal:}, {@code error:} and {@code ! [rejected]} lines from
+     * the failure output (its {@code hint:} lines left out), else the
+     * output's first line.
+     *
+     * @param message a push failure's message, git's output included
+     * @return the reason, on one line
+     */
+    static String pushFailureCause(String message) {
+<span class="pc bpc" id="L243" title="2 of 4 branches missed.">        if (message == null || message.isBlank()) {</span>
+<span class="nc" id="L244">            return &quot;push failed&quot;;</span>
+        }
+<span class="fc" id="L246">        List&lt;String&gt; reasons = message.lines()</span>
+<span class="fc" id="L247">                .map(String::strip)</span>
+<span class="fc bfc" id="L248" title="All 4 branches covered.">                .filter(l -&gt; l.startsWith(&quot;remote:&quot;) || l.startsWith(&quot;fatal:&quot;)</span>
+<span class="fc bfc" id="L249" title="All 4 branches covered.">                        || l.startsWith(&quot;error:&quot;) || l.startsWith(&quot;!&quot;))</span>
+<span class="fc" id="L250">                .map(l -&gt; l.replaceAll(&quot;\\s+&quot;, &quot; &quot;))</span>
+<span class="pc bpc" id="L251" title="1 of 2 branches missed.">                .filter(l -&gt; !&quot;remote:&quot;.equals(l))</span>
+<span class="fc" id="L252">                .distinct()</span>
+<span class="fc" id="L253">                .limit(3)</span>
+<span class="fc" id="L254">                .toList();</span>
+<span class="pc bpc" id="L255" title="1 of 2 branches missed.">        return reasons.isEmpty()</span>
+<span class="nc" id="L256">                ? message.lines().findFirst().orElse(message).strip()</span>
+<span class="fc" id="L257">                : String.join(&quot;; &quot;, reasons);</span>
+    }
+
+    /**
+     * Push a single git directory and capture enough state to render
+     * an audit-quality row in the markdown report (#540): old/new SHA
+     * range, commit count + subjects, remote URL, and any failure
+     * message and retry command. Per-subproject failures are
+     * captured into the row rather than thrown; {@link #runGoal()} fails
+     * the goal once the walk is over (IKE-Network/ike-issues#1467).
+     *
+     * @param dir   git directory to push
+     * @param label  name to use in the report (&quot;workspace root&quot; or
+     *               subproject name)
+     * @param atRoot whether {@code dir} is the working set's root (the
+     *               workspace root, or a working set of one's repository)
+     * @return populated {@link PushRow}
+     */
+    private PushRow pushOne(File dir, String label, boolean atRoot) {
+        String branch;
+        try {
+<span class="fc" id="L278">            branch = VcsOperations.currentBranch(dir);</span>
+<span class="nc" id="L279">        } catch (MojoException e) {</span>
+<span class="nc" id="L280">            getLog().warn(Ansi.red(&quot;  ✗ &quot;) + label + &quot; — &quot;</span>
+<span class="nc" id="L281">                    + e.getMessage());</span>
+<span class="nc" id="L282">            return PushRow.failure(label, &quot;?&quot;, null, e.getMessage(),</span>
+                    &quot;git push &quot; + remote, null);
+<span class="fc" id="L284">        }</span>
+
+        // A repository with no such remote has nothing to push to: local
+        // only, reported but not failed — as the finish's push phase does
+        // (ike-issues#858). A remote that exists but refuses is a failure.
+<span class="fc bfc" id="L289" title="All 2 branches covered.">        if (!network.ike.plugin.ReleaseSupport.hasRemote(dir, remote)) {</span>
+<span class="fc" id="L290">            getLog().info(Ansi.yellow(&quot;  ⚠ &quot;) + label + &quot; — no '&quot; + remote</span>
+                    + &quot;' remote; local only, not pushed&quot;);
+<span class="fc" id="L292">            return PushRow.noRemote(label, branch);</span>
+        }
+
+<span class="fc" id="L295">        String bridgeNote = null;</span>
+        try {
+<span class="fc" id="L297">            bridgeNote = VcsOperations.catchUp(dir, getLog()).note();</span>
+
+            // Capture the pre-push state so we can express the SHA delta
+            // even after the push has moved origin/&lt;branch&gt; forward.
+<span class="fc" id="L301">            String preHead = VcsOperations.headSha(dir);</span>
+<span class="fc" id="L302">            Optional&lt;String&gt; preRemote = VcsOperations.remoteSha(dir, remote, branch);</span>
+
+            // No-op detection — if the remote already points at our HEAD,
+            // there is genuinely nothing to push. The original code
+            // ran the push regardless, which works (git says &quot;Everything
+            // up-to-date&quot;) but loses the signal in the report.
+<span class="fc bfc" id="L308" title="All 4 branches covered.">            if (preRemote.isPresent() &amp;&amp; preRemote.get().equals(preHead)) {</span>
+<span class="fc" id="L309">                String url = VcsOperations.remoteUrl(dir, remote).orElse(remote);</span>
+<span class="fc" id="L310">                getLog().info(Ansi.green(&quot;  = &quot;) + label + &quot; → &quot;</span>
+                        + remote + &quot;/&quot; + branch
+                        + &quot; (already up-to-date)&quot;);
+<span class="fc" id="L313">                return PushRow.upToDate(label, branch, preHead, url,</span>
+<span class="pc bpc" id="L314" title="1 of 2 branches missed.">                        !VcsOperations.isClean(dir), bridgeNote);</span>
+            }
+
+            // Snapshot commits about to land BEFORE pushing so we can
+            // include subject lines in the report. After push, @{u}
+            // converges with HEAD and the range disappears.
+            List&lt;String&gt; subjectsToPush;
+            int commitCount;
+<span class="fc bfc" id="L322" title="All 2 branches covered.">            if (preRemote.isPresent()) {</span>
+<span class="fc" id="L323">                List&lt;String&gt; commits = safeCommitLog(dir, preRemote.get(), preHead);</span>
+<span class="fc" id="L324">                commitCount = commits.size();</span>
+<span class="fc" id="L325">                subjectsToPush = capCommitSubjects(commits);</span>
+<span class="fc" id="L326">            } else {</span>
+                // New ref — count everything reachable from HEAD that
+                // isn't already on the remote's default. Cap subjects
+                // either way.
+<span class="fc" id="L330">                List&lt;String&gt; commits = safeCommitLog(dir, &quot;HEAD~10&quot;, preHead);</span>
+<span class="fc" id="L331">                commitCount = commits.size();</span>
+<span class="fc" id="L332">                subjectsToPush = capCommitSubjects(commits);</span>
+            }
+
+            try {
+<span class="fc" id="L336">                VcsOperations.push(dir, getLog(), remote, branch);</span>
+<span class="fc" id="L337">            } catch (MojoException e) {</span>
+<span class="pc bpc" id="L338" title="1 of 2 branches missed.">                if (e.getMessage() != null</span>
+<span class="pc bpc" id="L339" title="1 of 2 branches missed.">                        &amp;&amp; e.getMessage().contains(&quot;has no upstream&quot;)) {</span>
+<span class="nc" id="L340">                    getLog().info(&quot;  &quot; + label</span>
+                            + &quot; — setting upstream and pushing...&quot;);
+<span class="nc" id="L342">                    VcsOperations.pushWithUpstream(</span>
+<span class="nc" id="L343">                            dir, getLog(), remote, branch);</span>
+                } else {
+<span class="fc" id="L345">                    throw e;</span>
+                }
+<span class="fc" id="L347">            }</span>
+<span class="fc" id="L348">            VcsOperations.writeVcsState(dir, VcsState.Action.PUSH);</span>
+
+<span class="fc" id="L350">            String url = VcsOperations.remoteUrl(dir, remote).orElse(remote);</span>
+<span class="fc" id="L351">            getLog().info(Ansi.green(&quot;  ✓ &quot;) + label + &quot; → &quot;</span>
+                    + remote + &quot;/&quot; + branch
+<span class="pc bpc" id="L353" title="1 of 2 branches missed.">                    + (preRemote.isPresent()</span>
+<span class="fc" id="L354">                        ? &quot; (&quot; + shorten(preRemote.get())</span>
+<span class="fc" id="L355">                            + &quot;..&quot; + shorten(preHead) + &quot;, &quot;</span>
+                            + commitCount + &quot; commit&quot;
+<span class="pc bpc" id="L357" title="1 of 2 branches missed.">                            + (commitCount == 1 ? &quot;&quot; : &quot;s&quot;) + &quot;)&quot;</span>
+<span class="pc" id="L358">                        : &quot; (new ref)&quot;));</span>
+
+<span class="pc bpc" id="L360" title="1 of 2 branches missed.">            boolean uncommitted = !VcsOperations.isClean(dir);</span>
+<span class="pc bpc" id="L361" title="1 of 2 branches missed.">            if (uncommitted) {</span>
+<span class="nc" id="L362">                getLog().warn(Ansi.yellow(&quot;  ⚠ &quot;) + label</span>
+                        + &quot; — has uncommitted changes (not pushed)&quot;);
+            }
+
+<span class="fc" id="L366">            return PushRow.pushed(label, branch, preRemote.orElse(null),</span>
+                    preHead, commitCount, subjectsToPush, url, uncommitted, bridgeNote);
+<span class="fc" id="L368">        } catch (MojoException e) {</span>
+<span class="fc" id="L369">            String retry = buildRetryCommand(label, branch, atRoot);</span>
+<span class="fc" id="L370">            getLog().warn(Ansi.red(&quot;  ✗ &quot;) + label + &quot; — &quot; + e.getMessage());</span>
+<span class="fc" id="L371">            return PushRow.failure(label, branch, null, e.getMessage(), retry, bridgeNote);</span>
+        }
+    }
+
+    /**
+     * Compose a copy-pasteable retry command for the per-subproject
+     * failure section. The working set's root — the workspace root, or
+     * the one repository of a working set of one — is where the goal
+     * runs, so its command is plain; subprojects get a {@code cd} prefix
+     * so the user can paste from the workspace root.
+     */
+    private String buildRetryCommand(String label, String branch,
+                                     boolean atRoot) {
+<span class="fc bfc" id="L384" title="All 2 branches covered.">        if (atRoot) {</span>
+<span class="fc" id="L385">            return &quot;git push &quot; + remote + &quot; &quot; + branch;</span>
+        }
+<span class="fc" id="L387">        return &quot;(cd &quot; + label + &quot; &amp;&amp; git push &quot; + remote + &quot; &quot; + branch + &quot;)&quot;;</span>
+    }
+
+    /**
+     * {@code git rev-list a..b} returns commits *reachable from b but
+     * not from a*. We swallow MojoException here because the SHA
+     * range is a best-effort enrichment for the report — a failure
+     * to compute it must not mask the push outcome.
+     */
+    private List&lt;String&gt; safeCommitLog(File dir, String base, String head) {
+        try {
+<span class="fc" id="L398">            return VcsOperations.commitLog(dir, base, head);</span>
+<span class="fc" id="L399">        } catch (MojoException e) {</span>
+<span class="fc" id="L400">            getLog().debug(&quot;Could not compute commit log &quot; + base</span>
+<span class="fc" id="L401">                    + &quot;..&quot; + head + &quot;: &quot; + e.getMessage());</span>
+<span class="fc" id="L402">            return List.of();</span>
+        }
+    }
+
+    private static String shorten(String sha) {
+<span class="pc bpc" id="L407" title="2 of 4 branches missed.">        if (sha == null || sha.length() &lt;= 7) return sha;</span>
+<span class="fc" id="L408">        return sha.substring(0, 7);</span>
+    }
+
+    private static List&lt;String&gt; capCommitSubjects(List&lt;String&gt; commits) {
+<span class="fc bfc" id="L412" title="All 2 branches covered.">        if (commits.isEmpty()) return List.of();</span>
+<span class="fc" id="L413">        int max = Math.min(5, commits.size());</span>
+<span class="fc" id="L414">        List&lt;String&gt; capped = new ArrayList&lt;&gt;(max);</span>
+<span class="fc bfc" id="L415" title="All 2 branches covered.">        for (int i = 0; i &lt; max; i++) {</span>
+<span class="fc" id="L416">            String line = commits.get(i);</span>
+<span class="fc" id="L417">            int sp = line.indexOf(' ');</span>
+<span class="pc bpc" id="L418" title="1 of 2 branches missed.">            capped.add(sp &gt;= 0 ? line.substring(sp + 1) : line);</span>
+        }
+<span class="fc" id="L420">        return capped;</span>
+    }
+
+    /**
+     * Render the push markdown report — per-subproject SHA delta + commit
+     * subjects table, plus a Failures section with copy-pasteable retry
+     * commands when anything failed (#540 + drafts-actionable-remediation).
+     */
+    private String buildPushReport(List&lt;PushRow&gt; rows, String summary) {
+<span class="fc" id="L429">        GoalReportBuilder report = new GoalReportBuilder();</span>
+<span class="fc" id="L430">        report.paragraph(&quot;**Result:** &quot; + summary + &quot;.&quot;);</span>
+
+<span class="fc" id="L432">        List&lt;String[]&gt; tableRows = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L433" title="All 2 branches covered.">        for (PushRow r : rows) {</span>
+            String shaDelta;
+            String commits;
+<span class="fc bfc" id="L436" title="All 3 branches covered.">            switch (r.outcome) {</span>
+                case PUSHED -&gt; {
+<span class="pc bpc" id="L438" title="1 of 2 branches missed.">                    shaDelta = (r.oldSha == null)</span>
+<span class="nc" id="L439">                            ? &quot;(new ref) → `&quot; + shorten(r.newSha) + &quot;`&quot;</span>
+<span class="fc" id="L440">                            : &quot;`&quot; + shorten(r.oldSha) + &quot;`..`&quot; + shorten(r.newSha) + &quot;`&quot;;</span>
+<span class="fc" id="L441">                    commits = String.valueOf(r.commitCount);</span>
+<span class="fc" id="L442">                }</span>
+                case UP_TO_DATE -&gt; {
+<span class="fc" id="L444">                    shaDelta = &quot;`&quot; + shorten(r.newSha) + &quot;`&quot;;</span>
+<span class="fc" id="L445">                    commits = &quot;0&quot;;</span>
+<span class="fc" id="L446">                }</span>
+                default -&gt; {
+<span class="fc" id="L448">                    shaDelta = &quot;—&quot;;</span>
+<span class="fc" id="L449">                    commits = &quot;—&quot;;</span>
+                }
+            }
+<span class="pc bpc" id="L452" title="1 of 7 branches missed.">            String status = switch (r.outcome) {</span>
+<span class="fc" id="L453">                case PUSHED -&gt; &quot;✓ pushed&quot;;</span>
+<span class="fc" id="L454">                case UP_TO_DATE -&gt; &quot;= up-to-date&quot;;</span>
+<span class="fc" id="L455">                case NOT_CLONED -&gt; &quot;not cloned&quot;;</span>
+<span class="fc" id="L456">                case NO_REMOTE -&gt; &quot;· no `&quot; + remote + &quot;` remote — local only&quot;;</span>
+<span class="nc" id="L457">                case OUT_OF_SCOPE -&gt; &quot;· not on feature branch&quot;;</span>
+<span class="fc" id="L458">                case FAILED -&gt; &quot;✗ failed&quot;;</span>
+<span class="fc" id="L459">                case NOT_ATTEMPTED -&gt; &quot;· not attempted (`-DfailFast` stopped &quot;</span>
+                        + &quot;at the first failure)&quot;;
+            };
+<span class="pc bpc" id="L462" title="1 of 2 branches missed.">            if (r.uncommittedWorkLeft) {</span>
+<span class="nc" id="L463">                status += &quot; (uncommitted changes left behind)&quot;;</span>
+            }
+<span class="fc" id="L465">            tableRows.add(new String[]{r.label, r.branch, shaDelta, commits, status});</span>
+<span class="fc" id="L466">        }</span>
+<span class="fc" id="L467">        report.section(&quot;Subprojects&quot;)</span>
+<span class="fc" id="L468">                .table(List.of(&quot;Subproject&quot;, &quot;Branch&quot;, &quot;SHA delta&quot;,</span>
+                        &quot;Commits&quot;, &quot;Status&quot;), tableRows);
+
+        // Detail: per-subproject commit subjects for the actually-pushed ones.
+<span class="fc" id="L472">        List&lt;PushRow&gt; withSubjects = rows.stream()</span>
+<span class="fc bfc" id="L473" title="All 2 branches covered.">                .filter(r -&gt; r.outcome == Outcome.PUSHED</span>
+<span class="pc bpc" id="L474" title="1 of 2 branches missed.">                        &amp;&amp; !r.subjects.isEmpty())</span>
+<span class="fc" id="L475">                .toList();</span>
+<span class="fc bfc" id="L476" title="All 2 branches covered.">        if (!withSubjects.isEmpty()) {</span>
+<span class="fc" id="L477">            report.section(&quot;Pushed commits&quot;);</span>
+<span class="fc bfc" id="L478" title="All 2 branches covered.">            for (PushRow r : withSubjects) {</span>
+<span class="fc" id="L479">                report.bullet(&quot;**&quot; + r.label + &quot;** → `&quot; + r.remoteUrl + &quot;`&quot;);</span>
+<span class="fc bfc" id="L480" title="All 2 branches covered.">                for (String s : r.subjects) {</span>
+<span class="fc" id="L481">                    report.bullet(&quot;    • &quot; + s);</span>
+<span class="fc" id="L482">                }</span>
+<span class="pc bpc" id="L483" title="1 of 2 branches missed.">                if (r.commitCount &gt; r.subjects.size()) {</span>
+<span class="nc" id="L484">                    report.bullet(&quot;    • +&quot; + (r.commitCount - r.subjects.size())</span>
+                            + &quot; more&quot;);
+                }
+<span class="fc" id="L487">            }</span>
+        }
+
+        // Bridge-state notes (ike-issues#819) — e.g. a stale .ike/vcs-state
+        // checkpoint that was self-healed because origin-parity was already
+        // confirmed. Informational, not actionable, so it sits ahead of
+        // Failures rather than reading as alarming.
+<span class="fc" id="L494">        List&lt;PushRow&gt; withNotes = rows.stream()</span>
+<span class="pc bpc" id="L495" title="1 of 4 branches missed.">                .filter(r -&gt; r.bridgeNote != null &amp;&amp; !r.bridgeNote.isBlank())</span>
+<span class="fc" id="L496">                .toList();</span>
+<span class="fc bfc" id="L497" title="All 2 branches covered.">        if (!withNotes.isEmpty()) {</span>
+<span class="fc" id="L498">            report.section(&quot;Notes&quot;);</span>
+<span class="fc bfc" id="L499" title="All 2 branches covered.">            for (PushRow r : withNotes) {</span>
+<span class="fc" id="L500">                report.bullet(&quot;**&quot; + r.label + &quot;** — &quot; + r.bridgeNote);</span>
+<span class="fc" id="L501">            }</span>
+        }
+
+        // Failures section — surface git stderr AND a copy-pasteable
+        // retry block. The user shouldn't have to re-derive the
+        // command from the failing subproject's name + branch.
+<span class="fc" id="L507">        List&lt;PushRow&gt; failures = rows.stream()</span>
+<span class="fc bfc" id="L508" title="All 2 branches covered.">                .filter(r -&gt; r.outcome == Outcome.FAILED).toList();</span>
+<span class="fc bfc" id="L509" title="All 2 branches covered.">        if (!failures.isEmpty()) {</span>
+<span class="fc" id="L510">            report.section(&quot;Failures&quot;);</span>
+<span class="fc bfc" id="L511" title="All 2 branches covered.">            for (PushRow r : failures) {</span>
+<span class="fc" id="L512">                report.bullet(&quot;**&quot; + r.label + &quot;** — `&quot; + r.failureMessage + &quot;`&quot;);</span>
+<span class="fc" id="L513">            }</span>
+<span class="fc" id="L514">            StringBuilder retry = new StringBuilder();</span>
+<span class="fc bfc" id="L515" title="All 2 branches covered.">            for (PushRow r : failures) {</span>
+<span class="fc" id="L516">                retry.append(r.retryCommand).append(&quot;\n&quot;);</span>
+<span class="fc" id="L517">            }</span>
+<span class="fc" id="L518">            report.paragraph(&quot;Retry the failed pushes individually:&quot;);</span>
+<span class="fc" id="L519">            report.codeBlock(&quot;bash&quot;, retry.toString().stripTrailing());</span>
+        }
+
+<span class="fc" id="L522">        return report.build();</span>
+    }
+
+    /** Outcome state for a single subproject's push attempt. */
+<span class="fc" id="L526">    enum Outcome {PUSHED, UP_TO_DATE, NOT_CLONED, NO_REMOTE, OUT_OF_SCOPE,</span>
+<span class="fc" id="L527">        FAILED, NOT_ATTEMPTED}</span>
+
+    /**
+     * One row of per-subproject push detail. Capture-once, render-many:
+     * the CLI log emits a one-line summary as work progresses; the
+     * markdown report consumes the full record at the end of the goal.
+     */
+<span class="fc" id="L534">    record PushRow(</span>
+            String label,
+            String branch,
+            Outcome outcome,
+            String oldSha,
+            String newSha,
+            int commitCount,
+            List&lt;String&gt; subjects,
+            String remoteUrl,
+            boolean uncommittedWorkLeft,
+            String failureMessage,
+            String retryCommand,
+            String bridgeNote) {
+
+        static PushRow pushed(String label, String branch, String oldSha,
+                              String newSha, int commits,
+                              List&lt;String&gt; subjects, String remoteUrl,
+                              boolean uncommitted, String bridgeNote) {
+<span class="fc" id="L552">            return new PushRow(label, branch, Outcome.PUSHED, oldSha, newSha,</span>
+                    commits, subjects, remoteUrl, uncommitted, null, null, bridgeNote);
+        }
+
+        static PushRow upToDate(String label, String branch, String headSha,
+                                 String remoteUrl, boolean uncommitted, String bridgeNote) {
+<span class="fc" id="L558">            return new PushRow(label, branch, Outcome.UP_TO_DATE, headSha,</span>
+<span class="fc" id="L559">                    headSha, 0, List.of(), remoteUrl, uncommitted, null, null, bridgeNote);</span>
+        }
+
+        static PushRow notCloned(String name) {
+<span class="fc" id="L563">            return new PushRow(name, &quot;—&quot;, Outcome.NOT_CLONED, null, null, 0,</span>
+<span class="fc" id="L564">                    List.of(), &quot;—&quot;, false, null, null, null);</span>
+        }
+
+        /**
+         * A member excluded by {@code -Dfeature} because it sits on another
+         * branch. Its actual branch is retained so the report shows why it
+         * was left out rather than just that it was.
+         */
+        static PushRow outOfScope(String label, String branch) {
+<span class="nc" id="L573">            return new PushRow(label, branch, Outcome.OUT_OF_SCOPE, null, null,</span>
+<span class="nc" id="L574">                    0, List.of(), &quot;—&quot;, false, null, null, null);</span>
+        }
+
+        /**
+         * A repository with no remote of the name pushed to: local only,
+         * nothing to push to — reported, not failed.
+         */
+        static PushRow noRemote(String label, String branch) {
+<span class="fc" id="L582">            return new PushRow(label, branch, Outcome.NO_REMOTE, null, null,</span>
+<span class="fc" id="L583">                    0, List.of(), &quot;—&quot;, false, null, null, null);</span>
+        }
+
+        /**
+         * A member the goal did not get to: {@code -DfailFast} stopped the
+         * walk at an earlier member's failed push.
+         */
+        static PushRow notAttempted(String label) {
+<span class="fc" id="L591">            return new PushRow(label, &quot;—&quot;, Outcome.NOT_ATTEMPTED, null, null,</span>
+<span class="fc" id="L592">                    0, List.of(), &quot;—&quot;, false, null, null, null);</span>
+        }
+
+        static PushRow failure(String label, String branch, String oldSha,
+                                String message, String retry, String bridgeNote) {
+<span class="fc" id="L597">            return new PushRow(label, branch, Outcome.FAILED, oldSha, null, 0,</span>
+<span class="fc" id="L598">                    List.of(), &quot;—&quot;, false, message, retry, bridgeNote);</span>
+        }
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.15.202606040825</span></div></body></html>

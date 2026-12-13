@@ -1,12 +1,12 @@
 ---
-date_published: 2026-12-11
-date_modified: 2026-12-11
+date_published: 2026-12-12
+date_modified: 2026-12-12
 canonical_url: https://ike.network/ike-platform/ike-parent/built-with.html
 ---
 
 # Built With
 
-Open-source software that `ike-parent` 241 depends on, links against, ships within, or invokes at runtime.
+Open-source software that `ike-parent` 242 depends on, links against, ships within, or invokes at runtime.
 
 Three layers of attribution ship with each release:
 

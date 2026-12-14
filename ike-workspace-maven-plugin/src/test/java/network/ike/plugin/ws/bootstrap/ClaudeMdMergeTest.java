@@ -190,6 +190,110 @@ class ClaudeMdMergeTest {
     }
 
     /**
+     * {@code ike:scaffold-publish} appends a missing block straight after the last line of
+     * scaffold-init's output. The next scaffold-init must leave that file as it is, or a
+     * member has uncommitted changes after a fresh scaffold (TeamCity build 6171,
+     * IKE-Network/ike-issues#1474).
+     */
+    @Test
+    void blockAppendedWithNoBlankLine_isUnchanged() {
+        String existing = TEMPLATE + STANDARDS_POINTER + "\n";
+
+        ClaudeMdMerge.Result r = ClaudeMdMerge.merge(existing, TEMPLATE);
+
+        assertThat(r.claudeMd()).isEqualTo(existing);
+        assertThat(r.rescued()).isEmpty();
+    }
+
+    /** The form most committed members have: one blank line before the block. */
+    @Test
+    void blockAfterBlankLine_isUnchanged() {
+        String existing = TEMPLATE + "\n" + STANDARDS_POINTER + "\n";
+
+        ClaudeMdMerge.Result r = ClaudeMdMerge.merge(existing, TEMPLATE);
+
+        assertThat(r.claudeMd()).isEqualTo(existing);
+        assertThat(r.rescued()).isEmpty();
+    }
+
+    @Test
+    void blockAfterTwoBlankLines_isUnchanged() {
+        String existing = TEMPLATE + "\n\n" + STANDARDS_POINTER + "\n";
+
+        assertThat(ClaudeMdMerge.merge(existing, TEMPLATE).claudeMd()).isEqualTo(existing);
+    }
+
+    @Test
+    void eachBlockKeepsItsOwnSeparator() {
+        String tight = TEMPLATE + STANDARDS_POINTER + "\n\n" + DEVELOPER_SETUP + "\n";
+        String loose = TEMPLATE + "\n" + STANDARDS_POINTER + "\n" + DEVELOPER_SETUP + "\n";
+
+        assertThat(ClaudeMdMerge.merge(tight, TEMPLATE).claudeMd()).isEqualTo(tight);
+        assertThat(ClaudeMdMerge.merge(loose, TEMPLATE).claudeMd()).isEqualTo(loose);
+    }
+
+    /** A template change rewrites the template part and keeps the block's separator. */
+    @Test
+    void separatorSurvivesTemplateBump() {
+        String existing = TEMPLATE + STANDARDS_POINTER + "\n";
+        String bumped = TEMPLATE.replace("Java 25", "Java 26");
+
+        assertThat(ClaudeMdMerge.merge(existing, bumped).claudeMd())
+                .isEqualTo(bumped + STANDARDS_POINTER + "\n");
+    }
+
+    /**
+     * A {@code CLAUDE.md} that {@code ike:scaffold-publish} installed holds only the block:
+     * nothing stands before it, so it goes behind one blank line, and stays there.
+     */
+    @Test
+    void fileOfOnlyABlock_getsOneBlankLine_andIsAFixedPoint() {
+        String existing = STANDARDS_POINTER + "\n";
+
+        ClaudeMdMerge.Result r = ClaudeMdMerge.merge(existing, TEMPLATE);
+
+        assertThat(r.claudeMd()).isEqualTo(TEMPLATE + "\n" + STANDARDS_POINTER + "\n");
+        assertThat(r.rescued()).isEmpty();
+        assertThat(ClaudeMdMerge.merge(r.claudeMd(), TEMPLATE).claudeMd())
+                .isEqualTo(r.claudeMd());
+    }
+
+    /** A hand-authored section between the template and the block is rescued; the block keeps its separator. */
+    @Test
+    void rescuedSectionBeforeBlock_blockKeepsSeparator() {
+        String existing = TEMPLATE + "\n" + HAND_AUTHORED + STANDARDS_POINTER + "\n";
+
+        ClaudeMdMerge.Result r = ClaudeMdMerge.merge(existing, TEMPLATE);
+
+        assertThat(r.claudeMd()).isEqualTo(TEMPLATE + STANDARDS_POINTER + "\n");
+        assertThat(r.rescued())
+                .extracting(ClaudeMdMerge.Section::title)
+                .containsExactly("Fast-Dev Build");
+    }
+
+    @Test
+    void withoutManaged_dropsEveryBlock() {
+        assertThat(ClaudeMdMerge.withoutManaged(STANDARDS_POINTER + "\n")).isBlank();
+        assertThat(ClaudeMdMerge.withoutManaged(null)).isEmpty();
+
+        String handAuthored = ClaudeMdMerge.withoutManaged(
+                HAND_AUTHORED + "\n" + STANDARDS_POINTER + "\n\n" + DEVELOPER_SETUP + "\n");
+        assertThat(handAuthored)
+                .contains("The fast-dev profile auto-activates.")
+                .doesNotContain("ike-managed")
+                .doesNotContain("IKE build standards");
+    }
+
+    @Test
+    void withoutManaged_crlfComesBackAsLf() {
+        String crlf = (HAND_AUTHORED + "\n" + STANDARDS_POINTER + "\n").replace("\n", "\r\n");
+
+        assertThat(ClaudeMdMerge.withoutManaged(crlf))
+                .doesNotContain("\r")
+                .doesNotContain("ike-managed");
+    }
+
+    /**
      * A CRLF checkout (Windows, autocrlf) merges to LF throughout: the lines carried over do
      * not keep their CRs beside the generated LF lines (IKE-Network/ike-issues#1261).
      */

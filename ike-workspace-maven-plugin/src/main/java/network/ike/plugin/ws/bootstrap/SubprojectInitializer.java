@@ -680,13 +680,13 @@ public final class SubprojectInitializer {
             Path existingClaudeMd = dir.resolve("CLAUDE.md");
             if (Files.exists(existingClaudeMd)) {
                 String existing = Files.readString(existingClaudeMd, StandardCharsets.UTF_8);
-                String migrated = "# " + name + " — Project Notes\n\n"
-                        + "<!-- Migrated from CLAUDE.md by ws:scaffold-init.\n"
-                        + "     This file is for hand-authored, project-specific information.\n"
-                        + "     Commit this file to git. -->\n\n"
-                        + existing;
-                Files.writeString(notesFile, migrated, StandardCharsets.UTF_8);
-                log.info("    Migrated CLAUDE.md → CLAUDE-" + name + ".md");
+                Optional<String> migrated = migrateClaudeNotes(name, existing);
+                Files.writeString(notesFile, migrated.orElseGet(() -> generateClaudeNotes(name)),
+                        StandardCharsets.UTF_8);
+                log.info(migrated.isPresent()
+                        ? "    Migrated CLAUDE.md → CLAUDE-" + name + ".md"
+                        : "    Created CLAUDE-" + name + ".md (template; CLAUDE.md held only"
+                                + " managed blocks)");
             } else {
                 Files.writeString(notesFile, generateClaudeNotes(name),
                         StandardCharsets.UTF_8);
@@ -863,6 +863,31 @@ public final class SubprojectInitializer {
      */
     static String javaSuffix(Optional<String> javaVersion) {
         return javaVersion.map(v -> " (Java " + v + ")").orElse("");
+    }
+
+    /**
+     * The notes file a member's existing {@code CLAUDE.md} becomes when
+     * scaffold-init first gives it a {@code CLAUDE-<name>.md}: the hand-authored
+     * part of the file under a "Migrated" header. The {@code ike-managed}
+     * regions are left out: {@code ike:scaffold-publish} keeps them in
+     * {@code CLAUDE.md}, and a copy in the notes would only go stale
+     * (IKE-Network/ike-issues#1474). Static for testability.
+     *
+     * @param name             the subproject or workspace name
+     * @param existingClaudeMd the member's current {@code CLAUDE.md}
+     * @return the migrated notes; empty when nothing hand-authored is left, in
+     *         which case the caller writes {@link #generateClaudeNotes(String)}
+     */
+    public static Optional<String> migrateClaudeNotes(String name, String existingClaudeMd) {
+        String handAuthored = ClaudeMdMerge.withoutManaged(existingClaudeMd);
+        if (handAuthored.isBlank()) {
+            return Optional.empty();
+        }
+        return Optional.of("# " + name + " — Project Notes\n\n"
+                + "<!-- Migrated from CLAUDE.md by ws:scaffold-init.\n"
+                + "     This file is for hand-authored, project-specific information.\n"
+                + "     Commit this file to git. -->\n\n"
+                + handAuthored.stripTrailing() + "\n");
     }
 
     /**

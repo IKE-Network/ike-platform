@@ -1,6 +1,6 @@
 ---
-date_published: 2026-12-12
-date_modified: 2026-12-12
+date_published: 2026-12-13
+date_modified: 2026-12-13
 canonical_url: https://ike.network/ike-platform/ike-bom/index.html
 ---
 

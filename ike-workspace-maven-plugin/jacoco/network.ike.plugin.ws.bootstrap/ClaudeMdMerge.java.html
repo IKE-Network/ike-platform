@@ -31,7 +31,9 @@ import java.util.regex.Pattern;
  *   &lt;li&gt;extracts every {@code ike-managed} region from the existing file
  *       &lt;em&gt;verbatim&lt;/em&gt; (byte-for-byte, on its own lines, so the emitting
  *       plugin's line-exact marker matching still locates it) and re-appends
- *       them after the freshly generated template;&lt;/li&gt;
+ *       them after the freshly generated template, each behind the same blank
+ *       lines it had before it in the existing file (see
+ *       {@link #merge(String, String)});&lt;/li&gt;
  *   &lt;li&gt;returns any top-level ({@code ## }) section whose heading the template
  *       does not itself produce as a {@linkplain Section rescued} section, for
  *       the caller to preserve in {@code CLAUDE-&lt;name&gt;.md} — the file the
@@ -51,11 +53,11 @@ public final class ClaudeMdMerge {
     private ClaudeMdMerge() {}
 
     /** Matches a {@code &lt;!-- BEGIN ike-managed: &lt;name&gt; --&gt;} marker line. */
-<span class="fc" id="L54">    private static final Pattern MANAGED_BEGIN = Pattern.compile(</span>
+<span class="fc" id="L56">    private static final Pattern MANAGED_BEGIN = Pattern.compile(</span>
             &quot;^\\s*&lt;!--\\s*BEGIN ike-managed:.*--&gt;\\s*$&quot;);
 
     /** Matches a {@code &lt;!-- END ike-managed: &lt;name&gt; --&gt;} marker line. */
-<span class="fc" id="L58">    private static final Pattern MANAGED_END = Pattern.compile(</span>
+<span class="fc" id="L60">    private static final Pattern MANAGED_END = Pattern.compile(</span>
             &quot;^\\s*&lt;!--\\s*END ike-managed:.*--&gt;\\s*$&quot;);
 
     /**
@@ -65,7 +67,7 @@ public final class ClaudeMdMerge {
      * @param text  the full section including its {@code ## } heading line,
      *              with a trailing newline
      */
-<span class="fc" id="L68">    public record Section(String title, String text) {}</span>
+<span class="fc" id="L70">    public record Section(String title, String text) {}</span>
 
     /**
      * The result of merging an existing {@code CLAUDE.md} with a freshly
@@ -75,11 +77,37 @@ public final class ClaudeMdMerge {
      * @param rescued  hand-authored sections to preserve elsewhere; empty when
      *                 the existing file held nothing the template does not own
      */
-<span class="fc" id="L78">    public record Result(String claudeMd, List&lt;Section&gt; rescued) {}</span>
+<span class="fc" id="L80">    public record Result(String claudeMd, List&lt;Section&gt; rescued) {}</span>
+
+    /**
+     * An {@code ike-managed} region taken out of an existing file.
+     *
+     * @param text      the region from its {@code BEGIN} line through its
+     *                  {@code END} line, verbatim, without a trailing newline
+     * @param separator the blank lines that stood between the region and the
+     *                  last non-blank line before it, verbatim, each ending in
+     *                  a newline (empty when the region followed that line
+     *                  directly); {@code null} when nothing but blank lines
+     *                  came before the region
+     */
+<span class="fc" id="L93">    private record ManagedBlock(String text, String separator) {}</span>
+
+    /** The separator before a managed block that had nothing before it: one blank line. */
+    private static final String DEFAULT_SEPARATOR = &quot;\n&quot;;
 
     /**
      * Merge {@code existing} CLAUDE.md content with a freshly {@code generated}
      * template.
+     *
+     * &lt;p&gt;Each managed region goes back behind the separator it already had: the
+     * blank lines between it and the line before it in {@code existing}, kept as
+     * they are. {@code ike:scaffold-publish} appends a missing region straight
+     * after the file's last line, while this merge used to put one blank line
+     * before every region, so a member whose standards step ran after its first
+     * scaffold-init came out of the next fresh scaffold-init one blank line
+     * different (TeamCity build 6171, IKE-Network/ike-issues#1474). A region
+     * with nothing before it (a file that held only managed regions) goes behind
+     * one blank line, the form most committed files already have.
      *
      * @param existing  the current on-disk {@code CLAUDE.md}, or {@code null}
      *                  when the file does not exist yet (fresh write)
@@ -91,86 +119,122 @@ public final class ClaudeMdMerge {
         // otherwise keep its CRs on the lines carried over and get LF on the generated ones, a
         // file of mixed endings that git shows as modified with an empty diff
         // (IKE-Network/ike-issues#1261). The merge writes LF; git's autocrlf does the rest.
-<span class="fc" id="L94">        generated = normalize(generated);</span>
-<span class="fc" id="L95">        existing = normalize(existing);</span>
-<span class="fc bfc" id="L96" title="All 4 branches covered.">        if (existing == null || existing.isBlank()) {</span>
-<span class="fc" id="L97">            return new Result(generated, List.of());</span>
+<span class="fc" id="L122">        generated = normalize(generated);</span>
+<span class="fc" id="L123">        existing = normalize(existing);</span>
+<span class="fc bfc" id="L124" title="All 4 branches covered.">        if (existing == null || existing.isBlank()) {</span>
+<span class="fc" id="L125">            return new Result(generated, List.of());</span>
         }
 
-<span class="fc" id="L100">        List&lt;String&gt; managed = new ArrayList&lt;&gt;();</span>
-<span class="fc" id="L101">        String withoutManaged = extractManaged(existing, managed);</span>
+<span class="fc" id="L128">        List&lt;ManagedBlock&gt; managed = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L129">        String withoutManaged = extractManaged(existing, managed);</span>
 
-<span class="fc" id="L103">        Set&lt;String&gt; templateTitles = sectionTitles(generated);</span>
-<span class="fc" id="L104">        List&lt;Section&gt; rescued = new ArrayList&lt;&gt;();</span>
-<span class="fc bfc" id="L105" title="All 2 branches covered.">        for (Section section : parseSections(withoutManaged)) {</span>
-<span class="fc bfc" id="L106" title="All 2 branches covered.">            if (!templateTitles.contains(section.title())) {</span>
-<span class="fc" id="L107">                rescued.add(section);</span>
+<span class="fc" id="L131">        Set&lt;String&gt; templateTitles = sectionTitles(generated);</span>
+<span class="fc" id="L132">        List&lt;Section&gt; rescued = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L133" title="All 2 branches covered.">        for (Section section : parseSections(withoutManaged)) {</span>
+<span class="fc bfc" id="L134" title="All 2 branches covered.">            if (!templateTitles.contains(section.title())) {</span>
+<span class="fc" id="L135">                rescued.add(section);</span>
             }
-<span class="fc" id="L109">        }</span>
+<span class="fc" id="L137">        }</span>
 
-<span class="fc" id="L111">        StringBuilder sb = new StringBuilder(generated);</span>
-<span class="fc bfc" id="L112" title="All 2 branches covered.">        for (String block : managed) {</span>
-<span class="pc bpc" id="L113" title="1 of 4 branches missed.">            while (sb.length() &gt; 0 &amp;&amp; sb.charAt(sb.length() - 1) == '\n') {</span>
-<span class="fc" id="L114">                sb.deleteCharAt(sb.length() - 1);</span>
+<span class="fc" id="L139">        StringBuilder sb = new StringBuilder(generated);</span>
+<span class="fc bfc" id="L140" title="All 2 branches covered.">        for (ManagedBlock block : managed) {</span>
+<span class="pc bpc" id="L141" title="1 of 4 branches missed.">            while (sb.length() &gt; 0 &amp;&amp; sb.charAt(sb.length() - 1) == '\n') {</span>
+<span class="fc" id="L142">                sb.deleteCharAt(sb.length() - 1);</span>
             }
-<span class="fc" id="L116">            sb.append(&quot;\n\n&quot;).append(block.stripTrailing()).append('\n');</span>
-<span class="fc" id="L117">        }</span>
-<span class="fc" id="L118">        return new Result(sb.toString(), rescued);</span>
+<span class="fc" id="L144">            sb.append('\n')</span>
+<span class="fc bfc" id="L145" title="All 2 branches covered.">                    .append(block.separator() == null ? DEFAULT_SEPARATOR : block.separator())</span>
+<span class="fc" id="L146">                    .append(block.text().stripTrailing())</span>
+<span class="fc" id="L147">                    .append('\n');</span>
+<span class="fc" id="L148">        }</span>
+<span class="fc" id="L149">        return new Result(sb.toString(), rescued);</span>
+    }
+
+    /**
+     * The content with every {@code ike-managed} region taken out: what is left
+     * of a {@code CLAUDE.md} that someone wrote by hand. Line endings come back
+     * as LF, like {@link #merge(String, String)}'s.
+     *
+     * @param content the file content; {@code null} reads as empty
+     * @return the content without its managed regions, possibly blank
+     */
+    public static String withoutManaged(String content) {
+<span class="fc" id="L161">        String normalized = normalize(content);</span>
+<span class="fc bfc" id="L162" title="All 2 branches covered.">        return normalized == null ? &quot;&quot; : extractManaged(normalized, new ArrayList&lt;&gt;());</span>
     }
 
     /** The text with every CRLF, and any lone CR, as LF; null stays null. */
     public static String normalize(String text) {
-<span class="fc bfc" id="L123" title="All 2 branches covered.">        return text == null ? null : text.replace(&quot;\r\n&quot;, &quot;\n&quot;).replace('\r', '\n');</span>
+<span class="fc bfc" id="L167" title="All 2 branches covered.">        return text == null ? null : text.replace(&quot;\r\n&quot;, &quot;\n&quot;).replace('\r', '\n');</span>
     }
 
     /**
      * Split off every {@code ike-managed} region from {@code content},
      * collecting each verbatim (from its {@code BEGIN} line through its
-     * {@code END} line) into {@code managed}, and returning the remaining
-     * (non-managed) content.
+     * {@code END} line), with the blank lines that stood before it, into
+     * {@code managed}, and returning the remaining (non-managed) content.
      *
      * &lt;p&gt;An unterminated {@code BEGIN} (no matching {@code END}) is left in the
      * remaining content rather than swallowing the rest of the file — the
      * emitter always writes balanced pairs, so this only guards against
      * hand-corrupted markers.
      */
-    private static String extractManaged(String content, List&lt;String&gt; managed) {
-<span class="fc" id="L138">        String[] lines = content.split(&quot;\n&quot;, -1);</span>
-<span class="fc" id="L139">        StringBuilder remaining = new StringBuilder();</span>
-<span class="fc" id="L140">        int i = 0;</span>
-<span class="fc bfc" id="L141" title="All 2 branches covered.">        while (i &lt; lines.length) {</span>
-<span class="fc bfc" id="L142" title="All 2 branches covered.">            if (MANAGED_BEGIN.matcher(lines[i]).matches()) {</span>
-<span class="fc" id="L143">                int end = -1;</span>
-<span class="fc bfc" id="L144" title="All 2 branches covered.">                for (int j = i + 1; j &lt; lines.length; j++) {</span>
-<span class="fc bfc" id="L145" title="All 2 branches covered.">                    if (MANAGED_END.matcher(lines[j]).matches()) {</span>
-<span class="fc" id="L146">                        end = j;</span>
-<span class="fc" id="L147">                        break;</span>
+    private static String extractManaged(String content, List&lt;ManagedBlock&gt; managed) {
+<span class="fc" id="L182">        String[] lines = content.split(&quot;\n&quot;, -1);</span>
+<span class="fc" id="L183">        StringBuilder remaining = new StringBuilder();</span>
+<span class="fc" id="L184">        int i = 0;</span>
+<span class="fc bfc" id="L185" title="All 2 branches covered.">        while (i &lt; lines.length) {</span>
+<span class="fc bfc" id="L186" title="All 2 branches covered.">            if (MANAGED_BEGIN.matcher(lines[i]).matches()) {</span>
+<span class="fc" id="L187">                int end = -1;</span>
+<span class="fc bfc" id="L188" title="All 2 branches covered.">                for (int j = i + 1; j &lt; lines.length; j++) {</span>
+<span class="fc bfc" id="L189" title="All 2 branches covered.">                    if (MANAGED_END.matcher(lines[j]).matches()) {</span>
+<span class="fc" id="L190">                        end = j;</span>
+<span class="fc" id="L191">                        break;</span>
                     }
                 }
-<span class="fc bfc" id="L150" title="All 2 branches covered.">                if (end &gt;= 0) {</span>
-<span class="fc" id="L151">                    StringBuilder block = new StringBuilder();</span>
-<span class="fc bfc" id="L152" title="All 2 branches covered.">                    for (int k = i; k &lt;= end; k++) {</span>
-<span class="fc bfc" id="L153" title="All 2 branches covered.">                        if (k &gt; i) {</span>
-<span class="fc" id="L154">                            block.append('\n');</span>
+<span class="fc bfc" id="L194" title="All 2 branches covered.">                if (end &gt;= 0) {</span>
+<span class="fc" id="L195">                    StringBuilder block = new StringBuilder();</span>
+<span class="fc bfc" id="L196" title="All 2 branches covered.">                    for (int k = i; k &lt;= end; k++) {</span>
+<span class="fc bfc" id="L197" title="All 2 branches covered.">                        if (k &gt; i) {</span>
+<span class="fc" id="L198">                            block.append('\n');</span>
                         }
-<span class="fc" id="L156">                        block.append(lines[k]);</span>
+<span class="fc" id="L200">                        block.append(lines[k]);</span>
                     }
-<span class="fc" id="L158">                    managed.add(block.toString());</span>
-<span class="fc" id="L159">                    i = end + 1;</span>
+<span class="fc" id="L202">                    managed.add(new ManagedBlock(block.toString(), separatorBefore(lines, i)));</span>
+<span class="fc" id="L203">                    i = end + 1;</span>
                     // Skip a single blank separator line left behind.
-<span class="pc bpc" id="L161" title="2 of 4 branches missed.">                    if (i &lt; lines.length &amp;&amp; lines[i].isBlank()) {</span>
-<span class="fc" id="L162">                        i++;</span>
+<span class="pc bpc" id="L205" title="1 of 4 branches missed.">                    if (i &lt; lines.length &amp;&amp; lines[i].isBlank()) {</span>
+<span class="fc" id="L206">                        i++;</span>
                     }
                     continue;
                 }
             }
-<span class="fc" id="L167">            remaining.append(lines[i]);</span>
-<span class="fc bfc" id="L168" title="All 2 branches covered.">            if (i &lt; lines.length - 1) {</span>
-<span class="fc" id="L169">                remaining.append('\n');</span>
+<span class="fc" id="L211">            remaining.append(lines[i]);</span>
+<span class="fc bfc" id="L212" title="All 2 branches covered.">            if (i &lt; lines.length - 1) {</span>
+<span class="fc" id="L213">                remaining.append('\n');</span>
             }
-<span class="fc" id="L171">            i++;</span>
+<span class="fc" id="L215">            i++;</span>
         }
-<span class="fc" id="L173">        return remaining.toString();</span>
+<span class="fc" id="L217">        return remaining.toString();</span>
+    }
+
+    /**
+     * The blank lines just before line {@code begin}, verbatim, each ending in a
+     * newline: empty when the line before is not blank, {@code null} when every
+     * line before is blank (nothing stands before the region).
+     */
+    private static String separatorBefore(String[] lines, int begin) {
+<span class="fc" id="L226">        int first = begin;</span>
+<span class="fc bfc" id="L227" title="All 4 branches covered.">        while (first &gt; 0 &amp;&amp; lines[first - 1].isBlank()) {</span>
+<span class="fc" id="L228">            first--;</span>
+        }
+<span class="fc bfc" id="L230" title="All 2 branches covered.">        if (first == 0) {</span>
+<span class="fc" id="L231">            return null;</span>
+        }
+<span class="fc" id="L233">        StringBuilder separator = new StringBuilder();</span>
+<span class="fc bfc" id="L234" title="All 2 branches covered.">        for (int k = first; k &lt; begin; k++) {</span>
+<span class="fc" id="L235">            separator.append(lines[k]).append('\n');</span>
+        }
+<span class="fc" id="L237">        return separator.toString();</span>
     }
 
     /**
@@ -180,28 +244,28 @@ public final class ClaudeMdMerge {
      * hand-authored additions.
      */
     private static List&lt;Section&gt; parseSections(String content) {
-<span class="fc" id="L183">        String[] lines = content.split(&quot;\n&quot;, -1);</span>
-<span class="fc" id="L184">        List&lt;Section&gt; sections = new ArrayList&lt;&gt;();</span>
-<span class="fc" id="L185">        StringBuilder current = null;</span>
-<span class="fc" id="L186">        String currentTitle = null;</span>
-<span class="fc bfc" id="L187" title="All 2 branches covered.">        for (String line : lines) {</span>
-<span class="fc bfc" id="L188" title="All 2 branches covered.">            if (line.startsWith(&quot;## &quot;)) {</span>
-<span class="fc bfc" id="L189" title="All 2 branches covered.">                if (current != null) {</span>
-<span class="fc" id="L190">                    sections.add(new Section(currentTitle,</span>
-<span class="fc" id="L191">                            current.toString().stripTrailing() + &quot;\n&quot;));</span>
+<span class="fc" id="L247">        String[] lines = content.split(&quot;\n&quot;, -1);</span>
+<span class="fc" id="L248">        List&lt;Section&gt; sections = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L249">        StringBuilder current = null;</span>
+<span class="fc" id="L250">        String currentTitle = null;</span>
+<span class="fc bfc" id="L251" title="All 2 branches covered.">        for (String line : lines) {</span>
+<span class="fc bfc" id="L252" title="All 2 branches covered.">            if (line.startsWith(&quot;## &quot;)) {</span>
+<span class="fc bfc" id="L253" title="All 2 branches covered.">                if (current != null) {</span>
+<span class="fc" id="L254">                    sections.add(new Section(currentTitle,</span>
+<span class="fc" id="L255">                            current.toString().stripTrailing() + &quot;\n&quot;));</span>
                 }
-<span class="fc" id="L193">                current = new StringBuilder();</span>
-<span class="fc" id="L194">                currentTitle = line.substring(3).strip();</span>
+<span class="fc" id="L257">                current = new StringBuilder();</span>
+<span class="fc" id="L258">                currentTitle = line.substring(3).strip();</span>
             }
-<span class="fc bfc" id="L196" title="All 2 branches covered.">            if (current != null) {</span>
-<span class="fc" id="L197">                current.append(line).append('\n');</span>
+<span class="fc bfc" id="L260" title="All 2 branches covered.">            if (current != null) {</span>
+<span class="fc" id="L261">                current.append(line).append('\n');</span>
             }
         }
-<span class="fc bfc" id="L200" title="All 2 branches covered.">        if (current != null) {</span>
-<span class="fc" id="L201">            sections.add(new Section(currentTitle,</span>
-<span class="fc" id="L202">                    current.toString().stripTrailing() + &quot;\n&quot;));</span>
+<span class="fc bfc" id="L264" title="All 2 branches covered.">        if (current != null) {</span>
+<span class="fc" id="L265">            sections.add(new Section(currentTitle,</span>
+<span class="fc" id="L266">                    current.toString().stripTrailing() + &quot;\n&quot;));</span>
         }
-<span class="fc" id="L204">        return sections;</span>
+<span class="fc" id="L268">        return sections;</span>
     }
 
     /**
@@ -209,11 +273,11 @@ public final class ClaudeMdMerge {
      * headings a regenerated file legitimately owns.
      */
     private static Set&lt;String&gt; sectionTitles(String generated) {
-<span class="fc" id="L212">        Set&lt;String&gt; titles = new LinkedHashSet&lt;&gt;();</span>
-<span class="fc bfc" id="L213" title="All 2 branches covered.">        for (Section section : parseSections(generated)) {</span>
-<span class="fc" id="L214">            titles.add(section.title());</span>
-<span class="fc" id="L215">        }</span>
-<span class="fc" id="L216">        return titles;</span>
+<span class="fc" id="L276">        Set&lt;String&gt; titles = new LinkedHashSet&lt;&gt;();</span>
+<span class="fc bfc" id="L277" title="All 2 branches covered.">        for (Section section : parseSections(generated)) {</span>
+<span class="fc" id="L278">            titles.add(section.title());</span>
+<span class="fc" id="L279">        }</span>
+<span class="fc" id="L280">        return titles;</span>
     }
 }
 </pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.15.202606040825</span></div></body></html>

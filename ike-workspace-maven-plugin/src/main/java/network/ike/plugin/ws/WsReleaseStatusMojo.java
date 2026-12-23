@@ -7,6 +7,7 @@ import network.ike.workspace.WorkingSet;
 
 import org.apache.maven.api.plugin.MojoException;
 import org.apache.maven.api.plugin.annotations.Mojo;
+import org.apache.maven.api.plugin.annotations.Parameter;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Read-only diagnostic for any in-flight or partial workspace release.
@@ -26,7 +28,7 @@ import java.util.Set;
  * <p>This goal performs no mutations. It walks every checked-out
  * subproject in {@code workspace.yaml}, collects git artifacts that
  * indicate an interrupted release ({@code release/*} branches and
- * unpushed {@code v*} tags), and prints a punch list with one line
+ * unpushed release tags), and prints a punch list with one line
  * per subproject. The footer recommends a next action — typically
  * pointing at {@code IKE-RELEASE-RECOVERY.md} for the matching state.
  *
@@ -52,6 +54,13 @@ import java.util.Set;
 @Mojo(name = "release-status", projectRequired = false, aggregator = true)
 public class WsReleaseStatusMojo extends AbstractWorkspaceMojo {
 
+    /**
+     * How the working set names its members' release tags, as for
+     * {@code ws:release-publish}; see {@link ReleaseTagStyle}.
+     */
+    @Parameter(property = "ike.release.tagStyle", defaultValue = "V_PREFIXED")
+    ReleaseTagStyle tagStyle = ReleaseTagStyle.V_PREFIXED;
+
     /** Creates this goal instance. */
     public WsReleaseStatusMojo() {}
 
@@ -71,7 +80,7 @@ public class WsReleaseStatusMojo extends AbstractWorkspaceMojo {
         List<ReleaseStatusInspector.Finding> findings = new ArrayList<>();
         for (WorkingSet.Member member : resolveWorkingSet().members()) {
             File dir = member.directory().toFile();
-            ReleaseStatusInspector.Observation obs = observe(member.name(), dir);
+            ReleaseStatusInspector.Observation obs = observe(member.name(), dir, tagStyle);
             ReleaseStatusInspector.Finding finding =
                     ReleaseStatusInspector.classify(obs);
             findings.add(finding);
@@ -109,9 +118,11 @@ public class WsReleaseStatusMojo extends AbstractWorkspaceMojo {
      *
      * @param name   the subproject name from {@code workspace.yaml}
      * @param subDir the on-disk subproject directory
+     * @param style  how the working set names its release tags
      * @return the populated observation snapshot
      */
-    static ReleaseStatusInspector.Observation observe(String name, File subDir) {
+    static ReleaseStatusInspector.Observation observe(String name, File subDir,
+                                                      ReleaseTagStyle style) {
         boolean checkedOut = subDir.isDirectory()
                 && new File(subDir, ".git").exists();
         if (!checkedOut) {
@@ -123,10 +134,10 @@ public class WsReleaseStatusMojo extends AbstractWorkspaceMojo {
         String version = readPomVersion(subDir);
         String branch = safeCurrentBranch(subDir);
         List<String> releaseBranches = VcsOperations.localBranches(subDir, "release/");
-        Set<String> localTags = listLocalTags(subDir);
+        Set<String> localTags = listLocalTags(subDir, style);
         Set<String> remoteTags;
         boolean remoteReachable;
-        Optional<Set<String>> remote = listRemoteTags(subDir);
+        Optional<Set<String>> remote = listRemoteTags(subDir, style);
         if (remote.isPresent()) {
             remoteTags = remote.get();
             remoteReachable = true;
@@ -162,42 +173,46 @@ public class WsReleaseStatusMojo extends AbstractWorkspaceMojo {
     }
 
     /**
-     * List local tags matching {@code v*}. Returns an empty set on
+     * List local release tags in the given style. Returns an empty set on
      * failure rather than throwing — the diagnostic is best-effort.
      */
-    private static Set<String> listLocalTags(File subDir) {
+    private static Set<String> listLocalTags(File subDir, ReleaseTagStyle style) {
         try {
             String output = ReleaseSupport.execCapture(subDir,
-                    "git", "tag", "-l", "v*");
+                    "git", "tag", "-l", style.tagGlob());
             if (output == null || output.isBlank()) return Set.of();
-            return new LinkedHashSet<>(List.of(output.split("\n")));
+            return output.lines().map(String::strip)
+                    .filter(style::isReleaseTag)
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
         } catch (Exception e) {
             return Set.of();
         }
     }
 
     /**
-     * List remote tags matching {@code v*} on {@code origin}. Returns
+     * List release tags in the given style on {@code origin}. Returns
      * empty when {@code origin} is unreachable so the inspector can
      * suppress false-positive local-only-tag warnings.
      */
-    private static Optional<Set<String>> listRemoteTags(File subDir) {
+    private static Optional<Set<String>> listRemoteTags(File subDir,
+                                                        ReleaseTagStyle style) {
         try {
             String output = ReleaseSupport.execCapture(subDir,
-                    "git", "ls-remote", "--tags", "origin", "v*");
+                    "git", "ls-remote", "--tags", "origin",
+                    style.tagGlob());
             if (output == null || output.isBlank()) {
                 return Optional.of(Set.of());
             }
             Set<String> tags = new LinkedHashSet<>();
             for (String line : output.split("\n")) {
                 // ls-remote --tags output: <sha>\trefs/tags/<name>[^{}]
-                int slash = line.lastIndexOf('/');
-                if (slash < 0) continue;
-                String tag = line.substring(slash + 1);
+                int ref = line.indexOf("refs/tags/");
+                if (ref < 0) continue;
+                String tag = line.substring(ref + "refs/tags/".length());
                 if (tag.endsWith("^{}")) {
                     tag = tag.substring(0, tag.length() - 3);
                 }
-                tags.add(tag);
+                if (style.isReleaseTag(tag)) tags.add(tag);
             }
             return Optional.of(tags);
         } catch (Exception e) {

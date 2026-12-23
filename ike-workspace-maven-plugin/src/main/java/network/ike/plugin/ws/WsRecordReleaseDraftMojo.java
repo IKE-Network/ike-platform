@@ -45,7 +45,7 @@ import java.util.regex.Pattern;
  * </ul>
  *
  * <p>Without {@code -Dmember}, the draft lists un-recorded candidates:
- * checked-out members whose tip {@code v*} tag is not yet reflected by
+ * checked-out members whose tip release tag is not yet reflected by
  * a tag-aligned pin. With {@code -Dmember}, it previews the exact
  * transition. {@code ws:record-release-publish} requires both
  * {@code -Dmember} and {@code -Dmission} and applies it.
@@ -96,6 +96,13 @@ public class WsRecordReleaseDraftMojo extends AbstractWorkspaceMojo {
     @Parameter(property = "publish", defaultValue = "false")
     boolean publish;
 
+    /**
+     * How the working set names its members' release tags, as for
+     * {@code ws:release-publish}; see {@link ReleaseTagStyle}.
+     */
+    @Parameter(property = "ike.release.tagStyle", defaultValue = "V_PREFIXED")
+    ReleaseTagStyle tagStyle = ReleaseTagStyle.V_PREFIXED;
+
     /** Creates this goal instance. */
     public WsRecordReleaseDraftMojo() {}
 
@@ -142,13 +149,14 @@ public class WsRecordReleaseDraftMojo extends AbstractWorkspaceMojo {
                     + "' is not checked out — cannot read its release tag.");
         }
 
-        String tag = latestReleaseTag(memberDir);
+        String tag = WsReleaseDraftMojo.latestReleaseTag(memberDir, tagStyle);
         if (tag == null) {
             throw new MojoException("Subproject '" + member
-                    + "' has no v* release tag — release it first"
+                    + "' has no release tag like '"
+                    + tagStyle.tagFor("1") + "' — release it first"
                     + " (ike:release-publish), then record.");
         }
-        String version = tag.startsWith("v") ? tag.substring(1) : tag;
+        String version = tagStyle.versionOf(tag);
         if (version.isBlank() || version.endsWith("-SNAPSHOT")) {
             throw new MojoException("Tip release tag '" + tag + "' of '"
                     + member + "' does not name a released version.");
@@ -259,7 +267,7 @@ public class WsRecordReleaseDraftMojo extends AbstractWorkspaceMojo {
 
     /**
      * Draft-mode candidate listing: checked-out members whose tip
-     * {@code v*} tag is not yet reflected by a tag-aligned pin. Emits
+     * release tag is not yet reflected by a tag-aligned pin. Emits
      * the copy-pasteable publish command per candidate.
      *
      * @param graph the workspace graph
@@ -276,7 +284,7 @@ public class WsRecordReleaseDraftMojo extends AbstractWorkspaceMojo {
             if (!dir.isDirectory() || !new File(dir, ".git").exists()) {
                 continue;
             }
-            String tag = latestReleaseTag(dir);
+            String tag = WsReleaseDraftMojo.latestReleaseTag(dir, tagStyle);
             if (tag == null) continue;
             boolean pinned = subproject.isTagAligned()
                     && tag.equals(subproject.tag());
@@ -288,11 +296,11 @@ public class WsRecordReleaseDraftMojo extends AbstractWorkspaceMojo {
         report.append("## Record release — candidates\n\n");
         if (lines.isEmpty()) {
             getLog().info("  ✓ no un-recorded releases"
-                    + " (no member has a v* tag beyond its pin)");
+                    + " (no member has a release tag beyond its pin)");
             report.append("No un-recorded releases.\n");
             return report.toString();
         }
-        report.append("Members with a v* release tag not yet recorded:\n\n");
+        report.append("Members with a release tag not yet recorded:\n\n");
         for (String line : lines) {
             getLog().info("  ⚠ " + line);
             report.append("- ").append(line).append("\n");
@@ -301,25 +309,6 @@ public class WsRecordReleaseDraftMojo extends AbstractWorkspaceMojo {
                 .append(WsGoal.RECORD_RELEASE_PUBLISH.qualified())
                 .append(" -Dmember=<name> -Dmission=<mission>\n```\n");
         return report.toString();
-    }
-
-    /**
-     * The member's tip release tag by version sort, or null when the
-     * member has no {@code v*} tag. Mirrors the release goals' notion of
-     * "latest release".
-     *
-     * @param dir the member's checkout directory
-     * @return the tip tag, e.g. {@code v3.0.7}, or null
-     */
-    private static String latestReleaseTag(File dir) {
-        try {
-            String tags = ReleaseSupport.execCapture(dir,
-                    "git", "tag", "-l", "v*", "--sort=-version:refname");
-            if (tags == null || tags.isBlank()) return null;
-            return tags.lines().findFirst().orElse(null);
-        } catch (Exception e) {
-            return null;
-        }
     }
 
     /**

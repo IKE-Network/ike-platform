@@ -1,8 +1,9 @@
 package network.ike.plugin.ws;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -42,14 +43,14 @@ public final class ReleaseStatusInspector {
         /**
          * The subproject has at least one of: a {@code release/*}
          * branch left behind by an interrupted release, a local
-         * {@code v*} tag that was never pushed to {@code origin}.
+         * release tag that was never pushed to {@code origin}.
          * A previous release attempt did not run to completion.
          */
         IN_FLIGHT("⚠", "in-flight"),
 
         /**
          * Contradictory signals: a {@code release/*} branch is still
-         * present locally, AND the corresponding {@code v*} tag is
+         * present locally, AND the corresponding release tag is
          * already on {@code origin}. The release likely completed on
          * another machine (or via a manual recovery), and the local
          * branch is stale debris.
@@ -96,7 +97,7 @@ public final class ReleaseStatusInspector {
      * @param releaseBranches       local branch names matching
      *                              {@code release/*} (typically empty
      *                              when no release is in flight)
-     * @param localTags             local tags matching {@code v*}
+     * @param localTags             local release tags
      * @param remoteTags            tags present on {@code origin}
      *                              matching {@code v*} (best-effort —
      *                              empty when {@code origin} cannot be
@@ -128,7 +129,7 @@ public final class ReleaseStatusInspector {
      * @param currentBranch             the checked-out branch
      * @param inFlightReleaseBranches   {@code release/*} branches still
      *                                  present locally
-     * @param localOnlyTags             local {@code v*} tags not yet on
+     * @param localOnlyTags             local release tags not yet on
      *                                  {@code origin}
      * @param details                   ordered diagnostic lines
      *                                  describing the inputs that led
@@ -155,7 +156,7 @@ public final class ReleaseStatusInspector {
      *       {@code origin}, return {@link Status#DIVERGED} — the
      *       release happened elsewhere; the local branch is debris.</li>
      *   <li>If any {@code release/*} branch exists locally, or any
-     *       local {@code v*} tag is missing from the remote (and the
+     *       local release tag is missing from the remote (and the
      *       remote was reachable), return {@link Status#IN_FLIGHT}.</li>
      *   <li>Otherwise return {@link Status#CLEAN}.</li>
      * </ol>
@@ -197,10 +198,12 @@ public final class ReleaseStatusInspector {
         // DIVERGED: release branch present AND its tag is on origin.
         // The release was carried to completion elsewhere and the
         // branch debris should be cleaned up locally.
-        Set<String> remoteVersions = new LinkedHashSet<>();
+        Map<String, String> remoteTagByVersion = new LinkedHashMap<>();
         for (String t : obs.remoteTags()) {
-            if (t.startsWith("v")) {
-                remoteVersions.add(t.substring(1));
+            for (ReleaseTagStyle style : ReleaseTagStyle.values()) {
+                if (style.isReleaseTag(t)) {
+                    remoteTagByVersion.put(style.versionOf(t), t);
+                }
             }
         }
         boolean diverged = false;
@@ -208,11 +211,11 @@ public final class ReleaseStatusInspector {
             // branch shape is "release/<version>"
             if (branch.startsWith("release/")) {
                 String version = branch.substring("release/".length());
-                if (remoteVersions.contains(version)) {
+                if (remoteTagByVersion.containsKey(version)) {
                     diverged = true;
                     details.add("Release branch '" + branch
-                            + "' is local-only, but origin already has tag v"
-                            + version + ".");
+                            + "' is local-only, but origin already has tag "
+                            + remoteTagByVersion.get(version) + ".");
                 }
             }
         }

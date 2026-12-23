@@ -106,6 +106,18 @@ class ReleaseStatusInspectorTest {
     }
 
     @Test
+    void diverged_when_the_remote_tag_is_bare() {
+        Observation obs = new Observation("lib-a", true, "2.1.0-SNAPSHOT", "main",
+                List.of("release/2.0.0"),
+                Set.of("2.0.0"), Set.of("2.0.0"), true);
+
+        Finding f = ReleaseStatusInspector.classify(obs);
+
+        assertThat(f.status()).isEqualTo(Status.DIVERGED);
+        assertThat(f.details()).anyMatch(d -> d.contains("already has tag 2.0.0."));
+    }
+
+    @Test
     void unreachable_remote_suppresses_local_only_tag_warning() {
         // Local has an untagged-on-origin v2.0.0, but origin couldn't
         // be queried. We must not flag IN_FLIGHT on that basis alone —

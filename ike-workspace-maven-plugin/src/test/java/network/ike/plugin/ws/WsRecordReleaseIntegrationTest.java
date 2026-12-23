@@ -147,6 +147,29 @@ class WsRecordReleaseIntegrationTest {
     }
 
     @Test
+    void publish_records_the_bare_tag_of_a_bare_tagged_working_set()
+            throws Exception {
+        File libA = tempDir.resolve("lib-a").toFile();
+        exec(libA, "git", "tag", "-a", "1.0.0", "-m", "r");
+        // Newer by version, but not this working set's style.
+        exec(libA, "git", "tag", "-a", "v2.0.0", "-m", "r");
+
+        WsRecordReleasePublishMojo mojo =
+                TestLog.createMojo(WsRecordReleasePublishMojo.class);
+        mojo.manifest = helper.workspaceYaml().toFile();
+        mojo.member = "lib-a";
+        mojo.mission = "test-mission-1";
+        mojo.tagStyle = ReleaseTagStyle.BARE;
+        mojo.execute();
+
+        ReleaseRecord.MemberRelease row = ReleaseRecordFile.read(
+                ReleaseRecordFile.pathFor(tempDir, "test-mission-1"))
+                .members().get("lib-a");
+        assertThat(row.tag()).isEqualTo("1.0.0");
+        assertThat(row.version()).isEqualTo("1.0.0");
+    }
+
+    @Test
     void publish_refuses_member_without_release_tag() {
         WsRecordReleasePublishMojo mojo =
                 TestLog.createMojo(WsRecordReleasePublishMojo.class);
@@ -156,7 +179,7 @@ class WsRecordReleaseIntegrationTest {
 
         assertThatThrownBy(mojo::execute)
                 .isInstanceOf(MojoException.class)
-                .hasMessageContaining("no v* release tag");
+                .hasMessageContaining("no release tag like 'v1'");
     }
 
     @Test

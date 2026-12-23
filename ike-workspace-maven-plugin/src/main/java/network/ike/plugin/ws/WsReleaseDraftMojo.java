@@ -79,7 +79,7 @@ import java.util.stream.Stream;
  *
  * <p><strong>What it does, per subproject:</strong></p>
  * <ol>
- *   <li>Detect latest release tag ({@code v*})</li>
+ *   <li>Detect latest release tag (in the working set's {@link ReleaseTagStyle})</li>
  *   <li>Check for commits since that tag</li>
  *   <li>If source-changed or cascade-induced: catch-up upstream version
  *       references in this subproject's POM (single commit), then run
@@ -822,7 +822,7 @@ public class WsReleaseDraftMojo extends AbstractWorkspaceMojo {
     /**
      * Create GitHub Releases for released components and attach
      * platform installers. Uses {@code gh} CLI. Each subproject gets
-     * a release tagged {@code v<version>}. If the release already
+     * a release on its tag, in the working set's {@link #tagStyle}. If the release already
      * exists, uploads are appended with {@code --clobber}.
      */
     private void createGitHubReleases(File root,
@@ -831,7 +831,7 @@ public class WsReleaseDraftMojo extends AbstractWorkspaceMojo {
         for (Map.Entry<String, String> entry : releasedVersions.entrySet()) {
             String name = entry.getKey();
             String version = entry.getValue();
-            String tag = "v" + version;
+            String tag = tagStyle.tagFor(version);
             File subDir = new File(root, name);
 
             // Collect installer artifacts

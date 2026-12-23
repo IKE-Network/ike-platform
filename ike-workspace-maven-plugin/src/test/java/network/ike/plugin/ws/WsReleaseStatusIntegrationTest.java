@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
  * <p>Builds a workspace of three subprojects with real {@code git
  * init}'d repos, mutates each to a different release-state shape,
  * and asserts that
- * {@link WsReleaseStatusMojo#observe(String, java.io.File)} plus
+ * {@link WsReleaseStatusMojo#observe} plus
  * {@link ReleaseStatusInspector#classify} produce the expected
  * verdict. The mojo's {@code execute()} is also driven to confirm
  * it does not throw on any of the four states.
@@ -46,7 +46,8 @@ class WsReleaseStatusIntegrationTest {
         File subDir = tempDir.resolve("lib-a").toFile();
 
         ReleaseStatusInspector.Observation obs =
-                WsReleaseStatusMojo.observe("lib-a", subDir);
+                WsReleaseStatusMojo.observe("lib-a", subDir,
+                        ReleaseTagStyle.V_PREFIXED);
         ReleaseStatusInspector.Finding f =
                 ReleaseStatusInspector.classify(obs);
 
@@ -64,7 +65,8 @@ class WsReleaseStatusIntegrationTest {
         exec(subDir, "git", "checkout", "main");
 
         ReleaseStatusInspector.Observation obs =
-                WsReleaseStatusMojo.observe("lib-b", subDir);
+                WsReleaseStatusMojo.observe("lib-b", subDir,
+                        ReleaseTagStyle.V_PREFIXED);
         ReleaseStatusInspector.Finding f =
                 ReleaseStatusInspector.classify(obs);
 
@@ -75,6 +77,32 @@ class WsReleaseStatusIntegrationTest {
     }
 
     @Test
+    void bare_tags_are_seen_locally_and_on_origin() throws Exception {
+        File subDir = tempDir.resolve("lib-b").toFile();
+        File origin = tempDir.resolve("lib-b-origin.git").toFile();
+        exec(tempDir.toFile(), "git", "init", "-q", "--bare",
+                origin.getAbsolutePath());
+        exec(subDir, "git", "remote", "add", "bare-origin",
+                origin.getAbsolutePath());
+        exec(subDir, "git", "config", "remote.origin.url",
+                origin.getAbsolutePath());
+        exec(subDir, "git", "tag", "1.0.0");
+        exec(subDir, "git", "tag", "19-sep-2023-0542pm");
+        exec(subDir, "git", "tag", "checkpoint/9");
+        exec(subDir, "git", "push", "-q", "bare-origin", "--tags");
+        exec(subDir, "git", "tag", "2.0.0");
+
+        ReleaseStatusInspector.Observation obs = WsReleaseStatusMojo
+                .observe("lib-b", subDir, ReleaseTagStyle.BARE);
+
+        assertThat(obs.remoteTags()).containsExactly("1.0.0");
+        assertThat(obs.localTags())
+                .containsExactlyInAnyOrder("1.0.0", "2.0.0");
+        assertThat(ReleaseStatusInspector.classify(obs).localOnlyTags())
+                .containsExactly("2.0.0");
+    }
+
+    @Test
     void absent_when_subproject_directory_missing() throws Exception {
         // Workspace.yaml lists app-c but we delete the working tree
         // to simulate a not-checked-out subproject.
@@ -82,7 +110,8 @@ class WsReleaseStatusIntegrationTest {
         deleteRecursively(subDir);
 
         ReleaseStatusInspector.Observation obs =
-                WsReleaseStatusMojo.observe("app-c", subDir);
+                WsReleaseStatusMojo.observe("app-c", subDir,
+                        ReleaseTagStyle.V_PREFIXED);
         ReleaseStatusInspector.Finding f =
                 ReleaseStatusInspector.classify(obs);
 

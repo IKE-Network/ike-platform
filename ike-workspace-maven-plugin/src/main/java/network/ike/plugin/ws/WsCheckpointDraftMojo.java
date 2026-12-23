@@ -100,6 +100,13 @@ public class WsCheckpointDraftMojo extends AbstractWorkspaceMojo {
     @Parameter(property = "milestone")
     String milestone;
 
+    /**
+     * How the working set names its members' release tags, as for
+     * {@code ws:release-publish}; see {@link ReleaseTagStyle}.
+     */
+    @Parameter(property = "ike.release.tagStyle", defaultValue = "V_PREFIXED")
+    ReleaseTagStyle tagStyle = ReleaseTagStyle.V_PREFIXED;
+
     /** Creates this goal instance. */
     public WsCheckpointDraftMojo() {}
 
@@ -905,7 +912,7 @@ public class WsCheckpointDraftMojo extends AbstractWorkspaceMojo {
      * Collect issue references from closing-keyword trailers
      * ({@code Fixes}, {@code Closes}, {@code Resolves} and grammatical
      * variants) in commits since the given subproject's last release
-     * tag (matching {@code v*}). Returns an empty list when no
+     * tag (in the working set's {@link ReleaseTagStyle}). Returns an empty list when no
      * previous release tag is reachable, when no commits are in the
      * range, or when {@code git} or the parser fails.
      *
@@ -922,7 +929,7 @@ public class WsCheckpointDraftMojo extends AbstractWorkspaceMojo {
         try {
             String previousTag = ReleaseSupport.execCapture(subDir,
                     "git", "describe", "--tags", "--abbrev=0",
-                    "--match", "v*", "HEAD");
+                    "--match", tagStyle.tagGlob(), "HEAD");
             if (previousTag == null || previousTag.isBlank()) {
                 return List.of();
             }

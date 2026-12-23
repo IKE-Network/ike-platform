@@ -111,8 +111,8 @@ import java.util.Set;
     },
 
     /**
-     * No {@code &lt;properties&gt;} entry in any subproject root POM may hold a
-     * value ending in {@code -SNAPSHOT}. Maven 4's consumer POM flattener
+     * No {@code &lt;properties&gt;} entry in any subproject POM, root or module,
+     * may hold a value ending in {@code -SNAPSHOT}. Maven 4's consumer POM flattener
      * resolves properties and promotes {@code &lt;pluginManagement&gt;} into
      * {@code &lt;plugins&gt;} when writing the released artifact — a SNAPSHOT
      * property value would then be baked in as a literal and break
@@ -120,38 +120,66 @@ import java.util.Set;
      * leaking into released {@code ike-parent-105.pom}). This check
      * forces the release operator to bump the property to a released
      * version before cutting the release.
+     *
+     * &lt;p&gt;Exempt: a property the current mission itself resolves, and a
+     * property the workspace root POM declares as test data in
+     * {@code ike.release.testDataProperties}, as long as the member uses it
+     * for nothing else (see {@link TestDataProperties}).
      */
-<span class="fc" id="L124">    NO_SNAPSHOT_PROPERTIES(&quot;No subproject root POM carries -SNAPSHOT property values&quot;) {</span>
+<span class="fc" id="L129">    NO_SNAPSHOT_PROPERTIES(&quot;No subproject POM carries -SNAPSHOT property values&quot;) {</span>
         @Override
         public Optional&lt;String&gt; check(PreflightContext ctx) {
-<span class="fc" id="L127">            File root = ctx.workspaceRoot();</span>
-<span class="fc" id="L128">            List&lt;SnapshotScanner.Violation&gt; all = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L132">            File root = ctx.workspaceRoot();</span>
+<span class="fc" id="L133">            List&lt;SnapshotScanner.Violation&gt; all = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L134">            Set&lt;String&gt; testData = TestDataProperties.declared(root);</span>
+<span class="fc" id="L135">            Set&lt;String&gt; misused = new java.util.LinkedHashSet&lt;&gt;();</span>
 
-<span class="fc bfc" id="L130" title="All 2 branches covered.">            for (String name : ctx.subprojects()) {</span>
-<span class="fc" id="L131">                File pom = new File(new File(root, name), &quot;pom.xml&quot;);</span>
-<span class="pc bpc" id="L132" title="1 of 2 branches missed.">                if (!pom.isFile()) continue;</span>
-                for (SnapshotScanner.Violation violation
-<span class="fc bfc" id="L134" title="All 2 branches covered.">                        : SnapshotScanner.scanSourceProperties(pom)) {</span>
+<span class="fc bfc" id="L137" title="All 2 branches covered.">            for (String name : ctx.subprojects()) {</span>
+<span class="fc" id="L138">                File memberDir = new File(root, name);</span>
+<span class="pc bpc" id="L139" title="1 of 2 branches missed.">                if (!new File(memberDir, &quot;pom.xml&quot;).isFile()) continue;</span>
+<span class="fc" id="L140">                List&lt;File&gt; poms = memberPoms(memberDir);</span>
+<span class="fc bfc" id="L141" title="All 2 branches covered.">                for (SnapshotScanner.Violation violation : poms.stream()</span>
+<span class="fc" id="L142">                        .flatMap(pom -&gt; SnapshotScanner</span>
+<span class="fc" id="L143">                                .scanSourceProperties(pom).stream())</span>
+<span class="fc" id="L144">                        .toList()) {</span>
                     // Release-set-aware exemption (ike-issues#981): a
                     // property tracking a member that releases in this
                     // mission is substituted with the member's released
                     // version by the loop's catch-up alignment before
                     // its consumer releases — it never leaks.
-<span class="fc bfc" id="L140" title="All 2 branches covered.">                    if (!resolvedByReleaseMission(ctx, name, violation)) {</span>
-<span class="fc" id="L141">                        all.add(violation);</span>
+<span class="fc bfc" id="L150" title="All 2 branches covered.">                    if (resolvedByReleaseMission(ctx, name, violation)) {</span>
+<span class="fc" id="L151">                        continue;</span>
                     }
-<span class="fc" id="L143">                }</span>
-<span class="fc" id="L144">            }</span>
+<span class="fc" id="L153">                    String property = violation.location().substring(</span>
+<span class="fc" id="L154">                            violation.location().lastIndexOf('/') + 1);</span>
+<span class="fc bfc" id="L155" title="All 2 branches covered.">                    if (testData.contains(property)) {</span>
+<span class="fc" id="L156">                        List&lt;String&gt; others = TestDataProperties</span>
+<span class="fc" id="L157">                                .otherUses(poms, property);</span>
+<span class="fc bfc" id="L158" title="All 2 branches covered.">                        if (others.isEmpty()) continue;</span>
+<span class="fc bfc" id="L159" title="All 2 branches covered.">                        for (String use : others) {</span>
+<span class="fc" id="L160">                            misused.add(&quot;    • &quot; + name + &quot;: &quot; + property</span>
+                                    + &quot; at &quot; + use);
+<span class="fc" id="L162">                        }</span>
+                    }
+<span class="fc" id="L164">                    all.add(violation);</span>
+<span class="fc" id="L165">                }</span>
+<span class="fc" id="L166">            }</span>
 
-<span class="fc bfc" id="L146" title="All 2 branches covered.">            if (all.isEmpty()) return Optional.empty();</span>
+<span class="fc bfc" id="L168" title="All 2 branches covered.">            if (all.isEmpty()) return Optional.empty();</span>
 
-<span class="fc" id="L148">            return Optional.of(SnapshotScanner.formatViolations(all, root,</span>
-<span class="fc" id="L149">                    all.size() + &quot; SNAPSHOT property value(s) would leak into&quot;</span>
+<span class="fc" id="L170">            return Optional.of(SnapshotScanner.formatViolations(all, root,</span>
+<span class="fc" id="L171">                    all.size() + &quot; SNAPSHOT property value(s) would leak into&quot;</span>
                             + &quot; released POMs:&quot;,
                     &quot;  These values are substituted by Maven 4's consumer POM\n&quot;
                     + &quot;  flattener and baked into released artifacts. Bump each\n&quot;
                     + &quot;  property to a released (non-SNAPSHOT) version before\n&quot;
-                    + &quot;  re-running the release.&quot;));
+                    + &quot;  re-running the release. A property that only fetches\n&quot;
+                    + &quot;  test data may instead be named in &lt;&quot;
+                    + TestDataProperties.DECLARATION + &quot;&gt;\n&quot;
+                    + &quot;  in the workspace root POM.&quot;
+<span class="fc bfc" id="L180" title="All 2 branches covered.">                    + (misused.isEmpty() ? &quot;&quot; : &quot;\n  Declared as test data, but&quot;</span>
+                            + &quot; also used elsewhere:\n&quot;
+<span class="fc" id="L182">                            + String.join(&quot;\n&quot;, misused))));</span>
         }
     },
 
@@ -180,35 +208,35 @@ import java.util.Set;
      * condition is inert: development trees legitimately reference
      * snapshots.
      */
-<span class="fc" id="L183">    NO_EXTERNAL_SNAPSHOT_DEPENDENCIES(</span>
+<span class="fc" id="L211">    NO_EXTERNAL_SNAPSHOT_DEPENDENCIES(</span>
             &quot;No releasing member references external -SNAPSHOT versions&quot;) {
         @Override
         public Optional&lt;String&gt; check(PreflightContext ctx) {
-<span class="pc bpc" id="L187" title="1 of 4 branches missed.">            if (ctx.releaseSet() == null || ctx.releaseSet().isEmpty()) {</span>
-<span class="fc" id="L188">                return Optional.empty();</span>
+<span class="pc bpc" id="L215" title="1 of 4 branches missed.">            if (ctx.releaseSet() == null || ctx.releaseSet().isEmpty()) {</span>
+<span class="fc" id="L216">                return Optional.empty();</span>
             }
-<span class="fc" id="L190">            File root = ctx.workspaceRoot();</span>
-<span class="fc" id="L191">            List&lt;SnapshotScanner.Violation&gt; external = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L218">            File root = ctx.workspaceRoot();</span>
+<span class="fc" id="L219">            List&lt;SnapshotScanner.Violation&gt; external = new ArrayList&lt;&gt;();</span>
 
-<span class="fc bfc" id="L193" title="All 2 branches covered.">            for (String name : ctx.subprojects()) {</span>
-<span class="fc bfc" id="L194" title="All 2 branches covered.">                if (!ctx.releaseSet().contains(name)) continue;</span>
-<span class="fc" id="L195">                File memberDir = new File(root, name);</span>
-<span class="pc bpc" id="L196" title="1 of 2 branches missed.">                if (!new File(memberDir, &quot;pom.xml&quot;).isFile()) continue;</span>
-<span class="fc" id="L197">                List&lt;File&gt; poms = memberPoms(memberDir);</span>
-<span class="fc" id="L198">                Set&lt;String&gt; ownKeys = ownCoordinateKeys(poms, memberDir);</span>
+<span class="fc bfc" id="L221" title="All 2 branches covered.">            for (String name : ctx.subprojects()) {</span>
+<span class="fc bfc" id="L222" title="All 2 branches covered.">                if (!ctx.releaseSet().contains(name)) continue;</span>
+<span class="fc" id="L223">                File memberDir = new File(root, name);</span>
+<span class="pc bpc" id="L224" title="1 of 2 branches missed.">                if (!new File(memberDir, &quot;pom.xml&quot;).isFile()) continue;</span>
+<span class="fc" id="L225">                List&lt;File&gt; poms = memberPoms(memberDir);</span>
+<span class="fc" id="L226">                Set&lt;String&gt; ownKeys = ownCoordinateKeys(poms, memberDir);</span>
                 for (SnapshotScanner.Violation violation
-<span class="fc bfc" id="L200" title="All 2 branches covered.">                        : SnapshotScanner.scanForSnapshotVersions(poms)) {</span>
-<span class="fc bfc" id="L201" title="All 2 branches covered.">                    if (!cycleResolvesReference(ctx, ownKeys, violation)) {</span>
-<span class="fc" id="L202">                        external.add(violation);</span>
+<span class="fc bfc" id="L228" title="All 2 branches covered.">                        : SnapshotScanner.scanForSnapshotVersions(poms)) {</span>
+<span class="fc bfc" id="L229" title="All 2 branches covered.">                    if (!cycleResolvesReference(ctx, ownKeys, violation)) {</span>
+<span class="fc" id="L230">                        external.add(violation);</span>
                     }
-<span class="fc" id="L204">                }</span>
-<span class="fc" id="L205">            }</span>
+<span class="fc" id="L232">                }</span>
+<span class="fc" id="L233">            }</span>
 
-<span class="fc bfc" id="L207" title="All 2 branches covered.">            if (external.isEmpty()) return Optional.empty();</span>
+<span class="fc bfc" id="L235" title="All 2 branches covered.">            if (external.isEmpty()) return Optional.empty();</span>
 
-<span class="fc" id="L209">            return Optional.of(SnapshotScanner.formatViolations(external,</span>
+<span class="fc" id="L237">            return Optional.of(SnapshotScanner.formatViolations(external,</span>
                     root,
-<span class="fc" id="L211">                    external.size() + &quot; external SNAPSHOT reference(s) would&quot;</span>
+<span class="fc" id="L239">                    external.size() + &quot; external SNAPSHOT reference(s) would&quot;</span>
                             + &quot; ship in released POMs:&quot;,
                     &quot;  Each site names a version this mission neither releases\n&quot;
                     + &quot;  nor retargets, so the deployed POM would reference a\n&quot;
@@ -237,32 +265,32 @@ import java.util.Set;
      * contains the bad file because the JVM dies before plugin code
      * runs.
      */
-<span class="fc" id="L240">    JVM_CONFIG_NO_HASH_COMMENTS(</span>
+<span class="fc" id="L268">    JVM_CONFIG_NO_HASH_COMMENTS(</span>
             &quot;No .mvn/jvm.config file contains a # comment line&quot;) {
         @Override
         public Optional&lt;String&gt; check(PreflightContext ctx) {
-<span class="fc" id="L244">            File root = ctx.workspaceRoot();</span>
-<span class="fc" id="L245">            List&lt;String&gt; violations = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L272">            File root = ctx.workspaceRoot();</span>
+<span class="fc" id="L273">            List&lt;String&gt; violations = new ArrayList&lt;&gt;();</span>
 
-<span class="fc" id="L247">            collectJvmConfigViolations(root, WORKSPACE_ROOT_NAME, violations);</span>
-<span class="fc bfc" id="L248" title="All 2 branches covered.">            for (String name : ctx.subprojects()) {</span>
-<span class="fc" id="L249">                collectJvmConfigViolations(new File(root, name), name,</span>
+<span class="fc" id="L275">            collectJvmConfigViolations(root, WORKSPACE_ROOT_NAME, violations);</span>
+<span class="fc bfc" id="L276" title="All 2 branches covered.">            for (String name : ctx.subprojects()) {</span>
+<span class="fc" id="L277">                collectJvmConfigViolations(new File(root, name), name,</span>
                         violations);
-<span class="fc" id="L251">            }</span>
+<span class="fc" id="L279">            }</span>
 
-<span class="pc bpc" id="L253" title="1 of 2 branches missed.">            if (violations.isEmpty()) return Optional.empty();</span>
+<span class="pc bpc" id="L281" title="1 of 2 branches missed.">            if (violations.isEmpty()) return Optional.empty();</span>
 
-<span class="nc" id="L255">            StringBuilder sb = new StringBuilder();</span>
-<span class="nc" id="L256">            sb.append(violations.size())</span>
-<span class="nc" id="L257">                    .append(&quot; .mvn/jvm.config file(s) contain # comment lines:\n&quot;);</span>
-<span class="nc bnc" id="L258" title="All 2 branches missed.">            for (String v : violations) {</span>
-<span class="nc" id="L259">                sb.append(&quot;    • &quot;).append(v).append('\n');</span>
-<span class="nc" id="L260">            }</span>
-<span class="nc" id="L261">            sb.append(&quot;  Maven parses .mvn/jvm.config as raw JVM arguments\n&quot;);</span>
-<span class="nc" id="L262">            sb.append(&quot;  — '#' at column 0 is passed to the JVM launcher as a\n&quot;);</span>
-<span class="nc" id="L263">            sb.append(&quot;  main-class name and crashes the build. Delete the\n&quot;);</span>
-<span class="nc" id="L264">            sb.append(&quot;  offending line; put commentary in an adjacent file.&quot;);</span>
-<span class="nc" id="L265">            return Optional.of(sb.toString());</span>
+<span class="nc" id="L283">            StringBuilder sb = new StringBuilder();</span>
+<span class="nc" id="L284">            sb.append(violations.size())</span>
+<span class="nc" id="L285">                    .append(&quot; .mvn/jvm.config file(s) contain # comment lines:\n&quot;);</span>
+<span class="nc bnc" id="L286" title="All 2 branches missed.">            for (String v : violations) {</span>
+<span class="nc" id="L287">                sb.append(&quot;    • &quot;).append(v).append('\n');</span>
+<span class="nc" id="L288">            }</span>
+<span class="nc" id="L289">            sb.append(&quot;  Maven parses .mvn/jvm.config as raw JVM arguments\n&quot;);</span>
+<span class="nc" id="L290">            sb.append(&quot;  — '#' at column 0 is passed to the JVM launcher as a\n&quot;);</span>
+<span class="nc" id="L291">            sb.append(&quot;  main-class name and crashes the build. Delete the\n&quot;);</span>
+<span class="nc" id="L292">            sb.append(&quot;  offending line; put commentary in an adjacent file.&quot;);</span>
+<span class="nc" id="L293">            return Optional.of(sb.toString());</span>
         }
     },
 
@@ -280,46 +308,46 @@ import java.util.Set;
      * preflight catches the missing declaration upfront so the
      * release-draft is authoritative.
      */
-<span class="fc" id="L283">    SUBPROJECT_HAS_DISTRIBUTION_MANAGEMENT(</span>
+<span class="fc" id="L311">    SUBPROJECT_HAS_DISTRIBUTION_MANAGEMENT(</span>
             &quot;Every subproject root POM resolves &lt;distributionManagement&gt;&quot;) {
         @Override
         public Optional&lt;String&gt; check(PreflightContext ctx) {
-<span class="fc" id="L287">            File root = ctx.workspaceRoot();</span>
-<span class="fc" id="L288">            List&lt;String&gt; violations = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L315">            File root = ctx.workspaceRoot();</span>
+<span class="fc" id="L316">            List&lt;String&gt; violations = new ArrayList&lt;&gt;();</span>
 
-<span class="fc bfc" id="L290" title="All 2 branches covered.">            for (String name : ctx.subprojects()) {</span>
-<span class="fc" id="L291">                File pom = new File(new File(root, name), &quot;pom.xml&quot;);</span>
-<span class="pc bpc" id="L292" title="1 of 2 branches missed.">                if (!pom.isFile()) continue;</span>
+<span class="fc bfc" id="L318" title="All 2 branches covered.">            for (String name : ctx.subprojects()) {</span>
+<span class="fc" id="L319">                File pom = new File(new File(root, name), &quot;pom.xml&quot;);</span>
+<span class="pc bpc" id="L320" title="1 of 2 branches missed.">                if (!pom.isFile()) continue;</span>
                 String content;
                 try {
-<span class="fc" id="L295">                    content = Files.readString(pom.toPath(),</span>
+<span class="fc" id="L323">                    content = Files.readString(pom.toPath(),</span>
                             StandardCharsets.UTF_8);
-<span class="nc" id="L297">                } catch (IOException e) {</span>
+<span class="nc" id="L325">                } catch (IOException e) {</span>
                     // Best-effort — preflight does not fail on read errors
-<span class="nc" id="L299">                    continue;</span>
-<span class="fc" id="L300">                }</span>
-<span class="pc bpc" id="L301" title="1 of 2 branches missed.">                if (!hasDistributionManagementOrParent(content)) {</span>
-<span class="fc" id="L302">                    violations.add(name + &quot; (no &lt;distributionManagement&gt; &quot;</span>
+<span class="nc" id="L327">                    continue;</span>
+<span class="fc" id="L328">                }</span>
+<span class="pc bpc" id="L329" title="1 of 2 branches missed.">                if (!hasDistributionManagementOrParent(content)) {</span>
+<span class="fc" id="L330">                    violations.add(name + &quot; (no &lt;distributionManagement&gt; &quot;</span>
                             + &quot;or &lt;parent&gt; in its root POM)&quot;);
                 }
-<span class="fc" id="L305">            }</span>
+<span class="fc" id="L333">            }</span>
 
-<span class="pc bpc" id="L307" title="1 of 2 branches missed.">            if (violations.isEmpty()) return Optional.empty();</span>
+<span class="pc bpc" id="L335" title="1 of 2 branches missed.">            if (violations.isEmpty()) return Optional.empty();</span>
 
-<span class="fc" id="L309">            StringBuilder sb = new StringBuilder();</span>
-<span class="fc" id="L310">            sb.append(violations.size())</span>
-<span class="fc" id="L311">                    .append(&quot; subproject(s) missing &lt;distributionManagement&gt;:\n&quot;);</span>
-<span class="fc bfc" id="L312" title="All 2 branches covered.">            for (String v : violations) {</span>
-<span class="fc" id="L313">                sb.append(&quot;    • &quot;).append(v).append('\n');</span>
-<span class="fc" id="L314">            }</span>
-<span class="fc" id="L315">            sb.append(&quot;  site:stage during the workspace release cascade\n&quot;);</span>
-<span class="fc" id="L316">            sb.append(&quot;  will fail with \&quot;Missing distribution management in\n&quot;);</span>
-<span class="fc" id="L317">            sb.append(&quot;  project ...\&quot;. Either declare\n&quot;);</span>
-<span class="fc" id="L318">            sb.append(&quot;  &lt;distributionManagement&gt;&lt;site&gt;...&lt;/site&gt;... directly\n&quot;);</span>
-<span class="fc" id="L319">            sb.append(&quot;  on the subproject's root POM, or add a &lt;parent&gt;\n&quot;);</span>
-<span class="fc" id="L320">            sb.append(&quot;  block inheriting from one of the IKE parents (e.g.\n&quot;);</span>
-<span class="fc" id="L321">            sb.append(&quot;  network.ike.platform:ike-parent).&quot;);</span>
-<span class="fc" id="L322">            return Optional.of(sb.toString());</span>
+<span class="fc" id="L337">            StringBuilder sb = new StringBuilder();</span>
+<span class="fc" id="L338">            sb.append(violations.size())</span>
+<span class="fc" id="L339">                    .append(&quot; subproject(s) missing &lt;distributionManagement&gt;:\n&quot;);</span>
+<span class="fc bfc" id="L340" title="All 2 branches covered.">            for (String v : violations) {</span>
+<span class="fc" id="L341">                sb.append(&quot;    • &quot;).append(v).append('\n');</span>
+<span class="fc" id="L342">            }</span>
+<span class="fc" id="L343">            sb.append(&quot;  site:stage during the workspace release cascade\n&quot;);</span>
+<span class="fc" id="L344">            sb.append(&quot;  will fail with \&quot;Missing distribution management in\n&quot;);</span>
+<span class="fc" id="L345">            sb.append(&quot;  project ...\&quot;. Either declare\n&quot;);</span>
+<span class="fc" id="L346">            sb.append(&quot;  &lt;distributionManagement&gt;&lt;site&gt;...&lt;/site&gt;... directly\n&quot;);</span>
+<span class="fc" id="L347">            sb.append(&quot;  on the subproject's root POM, or add a &lt;parent&gt;\n&quot;);</span>
+<span class="fc" id="L348">            sb.append(&quot;  block inheriting from one of the IKE parents (e.g.\n&quot;);</span>
+<span class="fc" id="L349">            sb.append(&quot;  network.ike.platform:ike-parent).&quot;);</span>
+<span class="fc" id="L350">            return Optional.of(sb.toString());</span>
         }
     },
 
@@ -340,48 +368,48 @@ import java.util.Set;
      * project-specific prefix that doesn't collide with the
      * foundation set.
      */
-<span class="fc" id="L343">    NO_FOUNDATION_PROPERTY_SHADOWING(</span>
+<span class="fc" id="L371">    NO_FOUNDATION_PROPERTY_SHADOWING(</span>
             &quot;No subproject overrides ike-foundation property names&quot;) {
         @Override
         public Optional&lt;String&gt; check(PreflightContext ctx) {
-<span class="fc" id="L347">            File root = ctx.workspaceRoot();</span>
-<span class="fc" id="L348">            List&lt;String&gt; violations = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L375">            File root = ctx.workspaceRoot();</span>
+<span class="fc" id="L376">            List&lt;String&gt; violations = new ArrayList&lt;&gt;();</span>
 
-<span class="fc bfc" id="L350" title="All 2 branches covered.">            for (String name : ctx.subprojects()) {</span>
-<span class="fc" id="L351">                File pom = new File(new File(root, name), &quot;pom.xml&quot;);</span>
-<span class="pc bpc" id="L352" title="1 of 2 branches missed.">                if (!pom.isFile()) continue;</span>
+<span class="fc bfc" id="L378" title="All 2 branches covered.">            for (String name : ctx.subprojects()) {</span>
+<span class="fc" id="L379">                File pom = new File(new File(root, name), &quot;pom.xml&quot;);</span>
+<span class="pc bpc" id="L380" title="1 of 2 branches missed.">                if (!pom.isFile()) continue;</span>
                 String content;
                 try {
-<span class="fc" id="L355">                    content = Files.readString(pom.toPath(),</span>
+<span class="fc" id="L383">                    content = Files.readString(pom.toPath(),</span>
                             StandardCharsets.UTF_8);
-<span class="nc" id="L357">                } catch (IOException e) {</span>
-<span class="nc" id="L358">                    continue;</span>
-<span class="fc" id="L359">                }</span>
-<span class="fc bfc" id="L360" title="All 2 branches covered.">                for (String prop : FOUNDATION_PROPERTY_NAMES) {</span>
-<span class="pc bpc" id="L361" title="1 of 2 branches missed.">                    if (shadowsProperty(content, prop)) {</span>
-<span class="nc" id="L362">                        violations.add(name + &quot;/pom.xml shadows &lt;&quot; + prop</span>
+<span class="nc" id="L385">                } catch (IOException e) {</span>
+<span class="nc" id="L386">                    continue;</span>
+<span class="fc" id="L387">                }</span>
+<span class="fc bfc" id="L388" title="All 2 branches covered.">                for (String prop : FOUNDATION_PROPERTY_NAMES) {</span>
+<span class="pc bpc" id="L389" title="1 of 2 branches missed.">                    if (shadowsProperty(content, prop)) {</span>
+<span class="nc" id="L390">                        violations.add(name + &quot;/pom.xml shadows &lt;&quot; + prop</span>
                                 + &quot;&gt; (inherited from ike-parent)&quot;);
                     }
-<span class="fc" id="L365">                }</span>
-<span class="fc" id="L366">            }</span>
+<span class="fc" id="L393">                }</span>
+<span class="fc" id="L394">            }</span>
 
-<span class="pc bpc" id="L368" title="1 of 2 branches missed.">            if (violations.isEmpty()) return Optional.empty();</span>
+<span class="pc bpc" id="L396" title="1 of 2 branches missed.">            if (violations.isEmpty()) return Optional.empty();</span>
 
-<span class="nc" id="L370">            StringBuilder sb = new StringBuilder();</span>
-<span class="nc" id="L371">            sb.append(violations.size())</span>
-<span class="nc" id="L372">                    .append(&quot; IKE-foundation property shadow(s):\n&quot;);</span>
-<span class="nc bnc" id="L373" title="All 2 branches missed.">            for (String v : violations) {</span>
-<span class="nc" id="L374">                sb.append(&quot;    • &quot;).append(v).append('\n');</span>
-<span class="nc" id="L375">            }</span>
-<span class="nc" id="L376">            sb.append(&quot;  These property names control plugin resolution for\n&quot;);</span>
-<span class="nc" id="L377">            sb.append(&quot;  every project inheriting ike-parent. Local overrides\n&quot;);</span>
-<span class="nc" id="L378">            sb.append(&quot;  pin plugins to whatever version the subproject\n&quot;);</span>
-<span class="nc" id="L379">            sb.append(&quot;  declares, often pre-dating goals the release mission\n&quot;);</span>
-<span class="nc" id="L380">            sb.append(&quot;  expects (e.g. ike-tooling 126 lacks #335's\n&quot;);</span>
-<span class="nc" id="L381">            sb.append(&quot;  render-spdx-licenses). Rename the local property to\n&quot;);</span>
-<span class="nc" id="L382">            sb.append(&quot;  an `it.*` / `local.*` namespace and update any\n&quot;);</span>
-<span class="nc" id="L383">            sb.append(&quot;  references to use the new name.&quot;);</span>
-<span class="nc" id="L384">            return Optional.of(sb.toString());</span>
+<span class="nc" id="L398">            StringBuilder sb = new StringBuilder();</span>
+<span class="nc" id="L399">            sb.append(violations.size())</span>
+<span class="nc" id="L400">                    .append(&quot; IKE-foundation property shadow(s):\n&quot;);</span>
+<span class="nc bnc" id="L401" title="All 2 branches missed.">            for (String v : violations) {</span>
+<span class="nc" id="L402">                sb.append(&quot;    • &quot;).append(v).append('\n');</span>
+<span class="nc" id="L403">            }</span>
+<span class="nc" id="L404">            sb.append(&quot;  These property names control plugin resolution for\n&quot;);</span>
+<span class="nc" id="L405">            sb.append(&quot;  every project inheriting ike-parent. Local overrides\n&quot;);</span>
+<span class="nc" id="L406">            sb.append(&quot;  pin plugins to whatever version the subproject\n&quot;);</span>
+<span class="nc" id="L407">            sb.append(&quot;  declares, often pre-dating goals the release mission\n&quot;);</span>
+<span class="nc" id="L408">            sb.append(&quot;  expects (e.g. ike-tooling 126 lacks #335's\n&quot;);</span>
+<span class="nc" id="L409">            sb.append(&quot;  render-spdx-licenses). Rename the local property to\n&quot;);</span>
+<span class="nc" id="L410">            sb.append(&quot;  an `it.*` / `local.*` namespace and update any\n&quot;);</span>
+<span class="nc" id="L411">            sb.append(&quot;  references to use the new name.&quot;);</span>
+<span class="nc" id="L412">            return Optional.of(sb.toString());</span>
         }
     },
 
@@ -408,80 +436,80 @@ import java.util.Set;
      * artifactIds can both shadow) and each subproject root.
      * ike-issues#358.
      */
-<span class="fc" id="L411">    NO_ON_DISK_GHPAGES_LEAK(</span>
+<span class="fc" id="L439">    NO_ON_DISK_GHPAGES_LEAK(</span>
             &quot;No on-disk gh-pages-style site output leaks under any &quot;
                     + &quot;project's working tree&quot;) {
         @Override
         public Optional&lt;String&gt; check(PreflightContext ctx) {
-<span class="fc" id="L416">            File root = ctx.workspaceRoot();</span>
-<span class="fc" id="L417">            List&lt;String&gt; artifactIds = collectCascadeArtifactIds(ctx);</span>
-<span class="pc bpc" id="L418" title="1 of 2 branches missed.">            if (artifactIds.isEmpty()) return Optional.empty();</span>
+<span class="fc" id="L444">            File root = ctx.workspaceRoot();</span>
+<span class="fc" id="L445">            List&lt;String&gt; artifactIds = collectCascadeArtifactIds(ctx);</span>
+<span class="pc bpc" id="L446" title="1 of 2 branches missed.">            if (artifactIds.isEmpty()) return Optional.empty();</span>
 
-<span class="fc" id="L420">            List&lt;Path&gt; leaks = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L448">            List&lt;Path&gt; leaks = new ArrayList&lt;&gt;();</span>
 
             // Workspace root: any artifactId in the cascade can shadow.
-<span class="fc" id="L423">            detectGhPagesLeakDirs(root, artifactIds, leaks);</span>
+<span class="fc" id="L451">            detectGhPagesLeakDirs(root, artifactIds, leaks);</span>
 
             // Each subproject root: typically just its own artifactId,
             // but cheap to check the full cascade set in case of
             // cross-shadowing during a multi-module workspace run.
-<span class="fc bfc" id="L428" title="All 2 branches covered.">            for (String name : ctx.subprojects()) {</span>
-<span class="fc" id="L429">                File sub = new File(root, name);</span>
-<span class="pc bpc" id="L430" title="1 of 2 branches missed.">                if (!sub.isDirectory()) continue;</span>
-<span class="fc" id="L431">                detectGhPagesLeakDirs(sub, artifactIds, leaks);</span>
-<span class="fc" id="L432">            }</span>
+<span class="fc bfc" id="L456" title="All 2 branches covered.">            for (String name : ctx.subprojects()) {</span>
+<span class="fc" id="L457">                File sub = new File(root, name);</span>
+<span class="pc bpc" id="L458" title="1 of 2 branches missed.">                if (!sub.isDirectory()) continue;</span>
+<span class="fc" id="L459">                detectGhPagesLeakDirs(sub, artifactIds, leaks);</span>
+<span class="fc" id="L460">            }</span>
 
-<span class="pc bpc" id="L434" title="1 of 2 branches missed.">            if (leaks.isEmpty()) return Optional.empty();</span>
+<span class="pc bpc" id="L462" title="1 of 2 branches missed.">            if (leaks.isEmpty()) return Optional.empty();</span>
 
-<span class="nc" id="L436">            StringBuilder sb = new StringBuilder();</span>
-<span class="nc" id="L437">            sb.append(leaks.size())</span>
-<span class="nc" id="L438">                    .append(&quot; on-disk gh-pages leak director&quot;)</span>
-<span class="nc bnc" id="L439" title="All 2 branches missed.">                    .append(leaks.size() == 1 ? &quot;y&quot; : &quot;ies&quot;)</span>
-<span class="nc" id="L440">                    .append(&quot; found:\n&quot;);</span>
-<span class="nc bnc" id="L441" title="All 2 branches missed.">            for (Path leak : leaks) {</span>
+<span class="nc" id="L464">            StringBuilder sb = new StringBuilder();</span>
+<span class="nc" id="L465">            sb.append(leaks.size())</span>
+<span class="nc" id="L466">                    .append(&quot; on-disk gh-pages leak director&quot;)</span>
+<span class="nc bnc" id="L467" title="All 2 branches missed.">                    .append(leaks.size() == 1 ? &quot;y&quot; : &quot;ies&quot;)</span>
+<span class="nc" id="L468">                    .append(&quot; found:\n&quot;);</span>
+<span class="nc bnc" id="L469" title="All 2 branches missed.">            for (Path leak : leaks) {</span>
                 Path rel;
                 try {
-<span class="nc" id="L444">                    rel = root.toPath().relativize(leak);</span>
-<span class="nc" id="L445">                } catch (IllegalArgumentException ignore) {</span>
-<span class="nc" id="L446">                    rel = leak;</span>
-<span class="nc" id="L447">                }</span>
-<span class="nc" id="L448">                sb.append(&quot;    • &quot;).append(rel).append('\n');</span>
-<span class="nc" id="L449">            }</span>
-<span class="nc" id="L450">            sb.append(&quot;  These directories hold rendered Maven Site\n&quot;);</span>
-<span class="nc" id="L451">            sb.append(&quot;  output (index.html + css/ + images/) that\n&quot;);</span>
-<span class="nc" id="L452">            sb.append(&quot;  escaped target/ during a release-flow\n&quot;);</span>
-<span class="nc" id="L453">            sb.append(&quot;  `mvn site:stage` invocation. .gitignore may\n&quot;);</span>
-<span class="nc" id="L454">            sb.append(&quot;  already block them from being committed, but\n&quot;);</span>
-<span class="nc" id="L455">            sb.append(&quot;  the files keep coming back. The underlying\n&quot;);</span>
-<span class="nc" id="L456">            sb.append(&quot;  cause was fixed in ike-platform's ike-parent\n&quot;);</span>
-<span class="nc" id="L457">            sb.append(&quot;  (see ike-issues#358 closing comment); when the\n&quot;);</span>
-<span class="nc" id="L458">            sb.append(&quot;  next ike-platform release ships and this\n&quot;);</span>
-<span class="nc" id="L459">            sb.append(&quot;  workspace bumps to it, the leak stops at the\n&quot;);</span>
-<span class="nc" id="L460">            sb.append(&quot;  source. Until then, safe to delete the\n&quot;);</span>
-<span class="nc" id="L461">            sb.append(&quot;  directories above — canonical published\n&quot;);</span>
-<span class="nc" id="L462">            sb.append(&quot;  content lives on each repo's gh-pages branch.\n&quot;);</span>
-<span class="nc" id="L463">            sb.append(&quot;  Copy-paste cleanup:\n&quot;);</span>
-<span class="nc bnc" id="L464" title="All 2 branches missed.">            for (Path leak : leaks) {</span>
+<span class="nc" id="L472">                    rel = root.toPath().relativize(leak);</span>
+<span class="nc" id="L473">                } catch (IllegalArgumentException ignore) {</span>
+<span class="nc" id="L474">                    rel = leak;</span>
+<span class="nc" id="L475">                }</span>
+<span class="nc" id="L476">                sb.append(&quot;    • &quot;).append(rel).append('\n');</span>
+<span class="nc" id="L477">            }</span>
+<span class="nc" id="L478">            sb.append(&quot;  These directories hold rendered Maven Site\n&quot;);</span>
+<span class="nc" id="L479">            sb.append(&quot;  output (index.html + css/ + images/) that\n&quot;);</span>
+<span class="nc" id="L480">            sb.append(&quot;  escaped target/ during a release-flow\n&quot;);</span>
+<span class="nc" id="L481">            sb.append(&quot;  `mvn site:stage` invocation. .gitignore may\n&quot;);</span>
+<span class="nc" id="L482">            sb.append(&quot;  already block them from being committed, but\n&quot;);</span>
+<span class="nc" id="L483">            sb.append(&quot;  the files keep coming back. The underlying\n&quot;);</span>
+<span class="nc" id="L484">            sb.append(&quot;  cause was fixed in ike-platform's ike-parent\n&quot;);</span>
+<span class="nc" id="L485">            sb.append(&quot;  (see ike-issues#358 closing comment); when the\n&quot;);</span>
+<span class="nc" id="L486">            sb.append(&quot;  next ike-platform release ships and this\n&quot;);</span>
+<span class="nc" id="L487">            sb.append(&quot;  workspace bumps to it, the leak stops at the\n&quot;);</span>
+<span class="nc" id="L488">            sb.append(&quot;  source. Until then, safe to delete the\n&quot;);</span>
+<span class="nc" id="L489">            sb.append(&quot;  directories above — canonical published\n&quot;);</span>
+<span class="nc" id="L490">            sb.append(&quot;  content lives on each repo's gh-pages branch.\n&quot;);</span>
+<span class="nc" id="L491">            sb.append(&quot;  Copy-paste cleanup:\n&quot;);</span>
+<span class="nc bnc" id="L492" title="All 2 branches missed.">            for (Path leak : leaks) {</span>
                 Path rel;
                 try {
-<span class="nc" id="L467">                    rel = root.toPath().relativize(leak);</span>
-<span class="nc" id="L468">                } catch (IllegalArgumentException ignore) {</span>
-<span class="nc" id="L469">                    rel = leak;</span>
-<span class="nc" id="L470">                }</span>
+<span class="nc" id="L495">                    rel = root.toPath().relativize(leak);</span>
+<span class="nc" id="L496">                } catch (IllegalArgumentException ignore) {</span>
+<span class="nc" id="L497">                    rel = leak;</span>
+<span class="nc" id="L498">                }</span>
                 // Strip the trailing /&lt;artifactId&gt;/&lt;artifactId&gt; down to
                 // /&lt;artifactId&gt; so the rm wipes the whole top-level
                 // leak dir (which has nothing legitimate in it). For
                 // workspace-root leaks the path is &lt;artifactId&gt;/; for
                 // subproject leaks it's &lt;subprojectDir&gt;/&lt;artifactId&gt;/.
-<span class="nc" id="L476">                Path parent = rel.getParent();</span>
-<span class="nc bnc" id="L477" title="All 2 branches missed.">                if (parent != null) {</span>
-<span class="nc" id="L478">                    sb.append(&quot;    rm -rf &quot;).append(parent).append('\n');</span>
+<span class="nc" id="L504">                Path parent = rel.getParent();</span>
+<span class="nc bnc" id="L505" title="All 2 branches missed.">                if (parent != null) {</span>
+<span class="nc" id="L506">                    sb.append(&quot;    rm -rf &quot;).append(parent).append('\n');</span>
                 } else {
-<span class="nc" id="L480">                    sb.append(&quot;    rm -rf &quot;).append(rel).append('\n');</span>
+<span class="nc" id="L508">                    sb.append(&quot;    rm -rf &quot;).append(rel).append('\n');</span>
                 }
-<span class="nc" id="L482">            }</span>
-<span class="nc" id="L483">            sb.append(&quot;  ike-issues#358.&quot;);</span>
-<span class="nc" id="L484">            return Optional.of(sb.toString());</span>
+<span class="nc" id="L510">            }</span>
+<span class="nc" id="L511">            sb.append(&quot;  ike-issues#358.&quot;);</span>
+<span class="nc" id="L512">            return Optional.of(sb.toString());</span>
         }
     },
 
@@ -500,40 +528,40 @@ import java.util.Set;
      *
      * &lt;p&gt;ike-issues#372.
      */
-<span class="fc" id="L503">    NO_SCPEXE_SITE_URLS(</span>
+<span class="fc" id="L531">    NO_SCPEXE_SITE_URLS(</span>
             &quot;No POM declares a scpexe:// &lt;site&gt;&lt;url&gt; &quot;
                     + &quot;(retired in #304)&quot;) {
         @Override
         public Optional&lt;String&gt; check(PreflightContext ctx) {
-<span class="fc" id="L508">            File root = ctx.workspaceRoot();</span>
-<span class="fc" id="L509">            List&lt;String&gt; violations = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L536">            File root = ctx.workspaceRoot();</span>
+<span class="fc" id="L537">            List&lt;String&gt; violations = new ArrayList&lt;&gt;();</span>
 
-<span class="fc" id="L511">            scanPomForScpexeSiteUrl(new File(root, &quot;pom.xml&quot;),</span>
+<span class="fc" id="L539">            scanPomForScpexeSiteUrl(new File(root, &quot;pom.xml&quot;),</span>
                     &quot;workspace root&quot;, violations);
-<span class="fc bfc" id="L513" title="All 2 branches covered.">            for (String name : ctx.subprojects()) {</span>
-<span class="fc" id="L514">                scanPomForScpexeSiteUrl(</span>
+<span class="fc bfc" id="L541" title="All 2 branches covered.">            for (String name : ctx.subprojects()) {</span>
+<span class="fc" id="L542">                scanPomForScpexeSiteUrl(</span>
                         new File(new File(root, name), &quot;pom.xml&quot;),
                         name, violations);
-<span class="fc" id="L517">            }</span>
+<span class="fc" id="L545">            }</span>
 
-<span class="pc bpc" id="L519" title="1 of 2 branches missed.">            if (violations.isEmpty()) return Optional.empty();</span>
+<span class="pc bpc" id="L547" title="1 of 2 branches missed.">            if (violations.isEmpty()) return Optional.empty();</span>
 
-<span class="nc" id="L521">            StringBuilder sb = new StringBuilder();</span>
-<span class="nc" id="L522">            sb.append(violations.size())</span>
-<span class="nc" id="L523">                    .append(&quot; POM(s) declare a scpexe:// &lt;site&gt;&lt;url&gt;:\n&quot;);</span>
-<span class="nc bnc" id="L524" title="All 2 branches missed.">            for (String v : violations) {</span>
-<span class="nc" id="L525">                sb.append(&quot;    • &quot;).append(v).append('\n');</span>
-<span class="nc" id="L526">            }</span>
-<span class="nc" id="L527">            sb.append(&quot;  scpexe:// was retired in ike-issues#304.\n&quot;);</span>
-<span class="nc" id="L528">            sb.append(&quot;  Canonical site distribution is now GitHub Pages\n&quot;);</span>
-<span class="nc" id="L529">            sb.append(&quot;  served at https://ike.network/&lt;repo&gt;/ via the\n&quot;);</span>
-<span class="nc" id="L530">            sb.append(&quot;  org CNAME. Update each pom's\n&quot;);</span>
-<span class="nc" id="L531">            sb.append(&quot;  &lt;distributionManagement&gt;&lt;site&gt;&lt;url&gt; to the\n&quot;);</span>
-<span class="nc" id="L532">            sb.append(&quot;  https:// form (inheriting from ike-parent's\n&quot;);</span>
-<span class="nc" id="L533">            sb.append(&quot;  https://ike.network/${project.artifactId}/\n&quot;);</span>
-<span class="nc" id="L534">            sb.append(&quot;  default usually suffices — delete the override).\n&quot;);</span>
-<span class="nc" id="L535">            sb.append(&quot;  ike-issues#372.&quot;);</span>
-<span class="nc" id="L536">            return Optional.of(sb.toString());</span>
+<span class="nc" id="L549">            StringBuilder sb = new StringBuilder();</span>
+<span class="nc" id="L550">            sb.append(violations.size())</span>
+<span class="nc" id="L551">                    .append(&quot; POM(s) declare a scpexe:// &lt;site&gt;&lt;url&gt;:\n&quot;);</span>
+<span class="nc bnc" id="L552" title="All 2 branches missed.">            for (String v : violations) {</span>
+<span class="nc" id="L553">                sb.append(&quot;    • &quot;).append(v).append('\n');</span>
+<span class="nc" id="L554">            }</span>
+<span class="nc" id="L555">            sb.append(&quot;  scpexe:// was retired in ike-issues#304.\n&quot;);</span>
+<span class="nc" id="L556">            sb.append(&quot;  Canonical site distribution is now GitHub Pages\n&quot;);</span>
+<span class="nc" id="L557">            sb.append(&quot;  served at https://ike.network/&lt;repo&gt;/ via the\n&quot;);</span>
+<span class="nc" id="L558">            sb.append(&quot;  org CNAME. Update each pom's\n&quot;);</span>
+<span class="nc" id="L559">            sb.append(&quot;  &lt;distributionManagement&gt;&lt;site&gt;&lt;url&gt; to the\n&quot;);</span>
+<span class="nc" id="L560">            sb.append(&quot;  https:// form (inheriting from ike-parent's\n&quot;);</span>
+<span class="nc" id="L561">            sb.append(&quot;  https://ike.network/${project.artifactId}/\n&quot;);</span>
+<span class="nc" id="L562">            sb.append(&quot;  default usually suffices — delete the override).\n&quot;);</span>
+<span class="nc" id="L563">            sb.append(&quot;  ike-issues#372.&quot;);</span>
+<span class="nc" id="L564">            return Optional.of(sb.toString());</span>
         }
     },
 
@@ -556,89 +584,89 @@ import java.util.Set;
      * release-draft surfaces it as a warning and release-publish
      * promotes it to a hard error.
      */
-<span class="fc" id="L559">    PARENT_COHERENCE(</span>
+<span class="fc" id="L587">    PARENT_COHERENCE(</span>
             &quot;Subprojects sharing the workspace's parent GA have &quot;
                     + &quot;matching version + &lt;relativePath/&gt;&quot;) {
         @Override
         public Optional&lt;String&gt; check(PreflightContext ctx) {
-<span class="fc" id="L564">            File root = ctx.workspaceRoot();</span>
-<span class="fc" id="L565">            File workspacePom = new File(root, &quot;pom.xml&quot;);</span>
-<span class="pc bpc" id="L566" title="1 of 2 branches missed.">            if (!workspacePom.isFile()) return Optional.empty();</span>
+<span class="fc" id="L592">            File root = ctx.workspaceRoot();</span>
+<span class="fc" id="L593">            File workspacePom = new File(root, &quot;pom.xml&quot;);</span>
+<span class="pc bpc" id="L594" title="1 of 2 branches missed.">            if (!workspacePom.isFile()) return Optional.empty();</span>
 
             String workspaceContent;
             try {
-<span class="nc" id="L570">                workspaceContent = Files.readString(workspacePom.toPath(),</span>
+<span class="nc" id="L598">                workspaceContent = Files.readString(workspacePom.toPath(),</span>
                         StandardCharsets.UTF_8);
-<span class="nc" id="L572">            } catch (IOException e) {</span>
-<span class="nc" id="L573">                return Optional.empty();</span>
-<span class="nc" id="L574">            }</span>
+<span class="nc" id="L600">            } catch (IOException e) {</span>
+<span class="nc" id="L601">                return Optional.empty();</span>
+<span class="nc" id="L602">            }</span>
 
-<span class="nc" id="L576">            String wsParentGA = extractParentGa(workspaceContent);</span>
-<span class="nc" id="L577">            String wsParentVersion = extractParentVersion(workspaceContent);</span>
-<span class="nc bnc" id="L578" title="All 2 branches missed.">            if (wsParentGA == null) return Optional.empty();</span>
+<span class="nc" id="L604">            String wsParentGA = extractParentGa(workspaceContent);</span>
+<span class="nc" id="L605">            String wsParentVersion = extractParentVersion(workspaceContent);</span>
+<span class="nc bnc" id="L606" title="All 2 branches missed.">            if (wsParentGA == null) return Optional.empty();</span>
 
-<span class="nc" id="L580">            List&lt;String&gt; violations = new ArrayList&lt;&gt;();</span>
+<span class="nc" id="L608">            List&lt;String&gt; violations = new ArrayList&lt;&gt;();</span>
 
-<span class="nc bnc" id="L582" title="All 2 branches missed.">            for (String name : ctx.subprojects()) {</span>
+<span class="nc bnc" id="L610" title="All 2 branches missed.">            for (String name : ctx.subprojects()) {</span>
                 // Tag-aligned members are pinned at a released tag and
                 // outside the release cascade (#973): their parent
                 // matches the pinned tag's era by design, not the
                 // workspace tip's, so coherence-with-the-tip does not
                 // apply to them (ike-issues#1000, mission two).
-<span class="nc bnc" id="L588" title="All 2 branches missed.">                if (ctx.graph() != null) {</span>
-<span class="nc" id="L589">                    network.ike.workspace.Subproject sub =</span>
-<span class="nc" id="L590">                            ctx.graph().manifest().subprojects().get(name);</span>
-<span class="nc bnc" id="L591" title="All 4 branches missed.">                    if (sub != null &amp;&amp; !sub.isSnapshotAligned()) continue;</span>
+<span class="nc bnc" id="L616" title="All 2 branches missed.">                if (ctx.graph() != null) {</span>
+<span class="nc" id="L617">                    network.ike.workspace.Subproject sub =</span>
+<span class="nc" id="L618">                            ctx.graph().manifest().subprojects().get(name);</span>
+<span class="nc bnc" id="L619" title="All 4 branches missed.">                    if (sub != null &amp;&amp; !sub.isSnapshotAligned()) continue;</span>
                 }
-<span class="nc" id="L593">                File pom = new File(new File(root, name), &quot;pom.xml&quot;);</span>
-<span class="nc bnc" id="L594" title="All 2 branches missed.">                if (!pom.isFile()) continue;</span>
+<span class="nc" id="L621">                File pom = new File(new File(root, name), &quot;pom.xml&quot;);</span>
+<span class="nc bnc" id="L622" title="All 2 branches missed.">                if (!pom.isFile()) continue;</span>
                 String content;
                 try {
-<span class="nc" id="L597">                    content = Files.readString(pom.toPath(),</span>
+<span class="nc" id="L625">                    content = Files.readString(pom.toPath(),</span>
                             StandardCharsets.UTF_8);
-<span class="nc" id="L599">                } catch (IOException e) {</span>
-<span class="nc" id="L600">                    continue;</span>
-<span class="nc" id="L601">                }</span>
-<span class="nc" id="L602">                String subParentGA = extractParentGa(content);</span>
-<span class="nc" id="L603">                String subParentVersion = extractParentVersion(content);</span>
-<span class="nc bnc" id="L604" title="All 2 branches missed.">                if (subParentGA == null</span>
-<span class="nc bnc" id="L605" title="All 2 branches missed.">                        || !subParentGA.equals(wsParentGA)) {</span>
-<span class="nc" id="L606">                    continue; // out of scope — different parent</span>
+<span class="nc" id="L627">                } catch (IOException e) {</span>
+<span class="nc" id="L628">                    continue;</span>
+<span class="nc" id="L629">                }</span>
+<span class="nc" id="L630">                String subParentGA = extractParentGa(content);</span>
+<span class="nc" id="L631">                String subParentVersion = extractParentVersion(content);</span>
+<span class="nc bnc" id="L632" title="All 2 branches missed.">                if (subParentGA == null</span>
+<span class="nc bnc" id="L633" title="All 2 branches missed.">                        || !subParentGA.equals(wsParentGA)) {</span>
+<span class="nc" id="L634">                    continue; // out of scope — different parent</span>
                 }
 
-<span class="nc bnc" id="L609" title="All 2 branches missed.">                if (wsParentVersion != null</span>
-<span class="nc bnc" id="L610" title="All 2 branches missed.">                        &amp;&amp; !wsParentVersion.equals(subParentVersion)) {</span>
-<span class="nc" id="L611">                    violations.add(name + &quot; parent &quot; + subParentGA + &quot;:&quot;</span>
+<span class="nc bnc" id="L637" title="All 2 branches missed.">                if (wsParentVersion != null</span>
+<span class="nc bnc" id="L638" title="All 2 branches missed.">                        &amp;&amp; !wsParentVersion.equals(subParentVersion)) {</span>
+<span class="nc" id="L639">                    violations.add(name + &quot; parent &quot; + subParentGA + &quot;:&quot;</span>
                             + subParentVersion + &quot; != workspace &quot; + wsParentGA
                             + &quot;:&quot; + wsParentVersion + &quot; (#324)&quot;);
-<span class="nc" id="L614">                    continue;</span>
+<span class="nc" id="L642">                    continue;</span>
                 }
 
-<span class="nc" id="L617">                if (!network.ike.plugin.ws.PomParentSupport</span>
-<span class="nc bnc" id="L618" title="All 2 branches missed.">                        .hasEmptyRelativePathInContent(content)) {</span>
-<span class="nc" id="L619">                    violations.add(name + &quot; parent &quot; + subParentGA + &quot;:&quot;</span>
+<span class="nc" id="L645">                if (!network.ike.plugin.ws.PomParentSupport</span>
+<span class="nc bnc" id="L646" title="All 2 branches missed.">                        .hasEmptyRelativePathInContent(content)) {</span>
+<span class="nc" id="L647">                    violations.add(name + &quot; parent &quot; + subParentGA + &quot;:&quot;</span>
                             + subParentVersion + &quot; missing empty &quot;
                             + &quot;&lt;relativePath/&gt; (#324 mission prevention)&quot;);
                 }
-<span class="nc" id="L623">            }</span>
+<span class="nc" id="L651">            }</span>
 
-<span class="nc bnc" id="L625" title="All 2 branches missed.">            if (violations.isEmpty()) return Optional.empty();</span>
+<span class="nc bnc" id="L653" title="All 2 branches missed.">            if (violations.isEmpty()) return Optional.empty();</span>
 
-<span class="nc" id="L627">            StringBuilder sb = new StringBuilder();</span>
-<span class="nc" id="L628">            sb.append(violations.size())</span>
-<span class="nc" id="L629">                    .append(&quot; parent-coherence violation(s):\n&quot;);</span>
-<span class="nc bnc" id="L630" title="All 2 branches missed.">            for (String v : violations) {</span>
-<span class="nc" id="L631">                sb.append(&quot;    • &quot;).append(v).append('\n');</span>
-<span class="nc" id="L632">            }</span>
-<span class="nc" id="L633">            sb.append(&quot;  Subprojects sharing the workspace's parent GA must\n&quot;);</span>
-<span class="nc" id="L634">            sb.append(&quot;  agree on parent version AND declare an empty\n&quot;);</span>
-<span class="nc" id="L635">            sb.append(&quot;  &lt;relativePath/&gt; to prevent the Maven 4\n&quot;);</span>
-<span class="nc" id="L636">            sb.append(&quot;  \&quot;parents form a mission\&quot; error. &quot;</span>
-<span class="nc" id="L637">                    + WsGoal.SCAFFOLD_DRAFT.qualified() + &quot;\n&quot;);</span>
-<span class="nc" id="L638">            sb.append(&quot;  reports the same coherence check as a warning (folded\n&quot;);</span>
-<span class="nc" id="L639">            sb.append(&quot;  from the retired ws:verify per #393); the release gate\n&quot;);</span>
-<span class="nc" id="L640">            sb.append(&quot;  promotes it to a hard requirement.&quot;);</span>
-<span class="nc" id="L641">            return Optional.of(sb.toString());</span>
+<span class="nc" id="L655">            StringBuilder sb = new StringBuilder();</span>
+<span class="nc" id="L656">            sb.append(violations.size())</span>
+<span class="nc" id="L657">                    .append(&quot; parent-coherence violation(s):\n&quot;);</span>
+<span class="nc bnc" id="L658" title="All 2 branches missed.">            for (String v : violations) {</span>
+<span class="nc" id="L659">                sb.append(&quot;    • &quot;).append(v).append('\n');</span>
+<span class="nc" id="L660">            }</span>
+<span class="nc" id="L661">            sb.append(&quot;  Subprojects sharing the workspace's parent GA must\n&quot;);</span>
+<span class="nc" id="L662">            sb.append(&quot;  agree on parent version AND declare an empty\n&quot;);</span>
+<span class="nc" id="L663">            sb.append(&quot;  &lt;relativePath/&gt; to prevent the Maven 4\n&quot;);</span>
+<span class="nc" id="L664">            sb.append(&quot;  \&quot;parents form a mission\&quot; error. &quot;</span>
+<span class="nc" id="L665">                    + WsGoal.SCAFFOLD_DRAFT.qualified() + &quot;\n&quot;);</span>
+<span class="nc" id="L666">            sb.append(&quot;  reports the same coherence check as a warning (folded\n&quot;);</span>
+<span class="nc" id="L667">            sb.append(&quot;  from the retired ws:verify per #393); the release gate\n&quot;);</span>
+<span class="nc" id="L668">            sb.append(&quot;  promotes it to a hard requirement.&quot;);</span>
+<span class="nc" id="L669">            return Optional.of(sb.toString());</span>
         }
     },
 
@@ -653,57 +681,57 @@ import java.util.Set;
      * {@code AbstractWorkspaceMojo}; {@code ws:lint} reports it with the
      * rest of the conditions.
      */
-<span class="fc" id="L656">    BRANCH_COHERENCE(</span>
+<span class="fc" id="L684">    BRANCH_COHERENCE(</span>
             &quot;workspace.yaml, checkout, and .ike/vcs-state agree on every &quot;
                     + &quot;subproject's branch&quot;) {
         @Override
         public Optional&lt;String&gt; check(PreflightContext ctx) {
-<span class="fc" id="L661">            WorkspaceGraph graph = ctx.graph();</span>
-<span class="pc bpc" id="L662" title="1 of 2 branches missed.">            if (graph == null) return Optional.empty();</span>
-<span class="fc" id="L663">            File root = ctx.workspaceRoot();</span>
+<span class="fc" id="L689">            WorkspaceGraph graph = ctx.graph();</span>
+<span class="pc bpc" id="L690" title="1 of 2 branches missed.">            if (graph == null) return Optional.empty();</span>
+<span class="fc" id="L691">            File root = ctx.workspaceRoot();</span>
 
-<span class="fc" id="L665">            List&lt;String&gt; disagreements = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L693">            List&lt;String&gt; disagreements = new ArrayList&lt;&gt;();</span>
             for (Map.Entry&lt;String, Subproject&gt; entry
-<span class="fc bfc" id="L667" title="All 2 branches covered.">                    : graph.manifest().subprojects().entrySet()) {</span>
-<span class="fc" id="L668">                String name = entry.getKey();</span>
-<span class="fc" id="L669">                String declared = entry.getValue().branch();</span>
-<span class="pc bpc" id="L670" title="1 of 2 branches missed.">                if (declared == null) continue;</span>
-<span class="fc" id="L671">                File dir = new File(root, name);</span>
-<span class="fc bfc" id="L672" title="All 2 branches covered.">                if (!new File(dir, &quot;.git&quot;).exists()) continue;</span>
-<span class="fc" id="L673">                String checkout = currentBranchOf(dir);</span>
-<span class="pc bpc" id="L674" title="1 of 2 branches missed.">                if (checkout.isEmpty()) continue; // detached/unreadable — not this check's call</span>
-<span class="fc" id="L675">                String recorded = VcsState.readFrom(dir.toPath())</span>
-<span class="fc" id="L676">                        .map(VcsState::branch).orElse(null);</span>
+<span class="fc bfc" id="L695" title="All 2 branches covered.">                    : graph.manifest().subprojects().entrySet()) {</span>
+<span class="fc" id="L696">                String name = entry.getKey();</span>
+<span class="fc" id="L697">                String declared = entry.getValue().branch();</span>
+<span class="pc bpc" id="L698" title="1 of 2 branches missed.">                if (declared == null) continue;</span>
+<span class="fc" id="L699">                File dir = new File(root, name);</span>
+<span class="fc bfc" id="L700" title="All 2 branches covered.">                if (!new File(dir, &quot;.git&quot;).exists()) continue;</span>
+<span class="fc" id="L701">                String checkout = currentBranchOf(dir);</span>
+<span class="pc bpc" id="L702" title="1 of 2 branches missed.">                if (checkout.isEmpty()) continue; // detached/unreadable — not this check's call</span>
+<span class="fc" id="L703">                String recorded = VcsState.readFrom(dir.toPath())</span>
+<span class="fc" id="L704">                        .map(VcsState::branch).orElse(null);</span>
 
-<span class="fc bfc" id="L678" title="All 4 branches covered.">                boolean coherent = declared.equals(checkout)</span>
-<span class="fc bfc" id="L679" title="All 2 branches covered.">                        &amp;&amp; (recorded == null || recorded.equals(declared));</span>
-<span class="fc bfc" id="L680" title="All 2 branches covered.">                if (!coherent) {</span>
-<span class="fc" id="L681">                    disagreements.add(name + &quot;: yaml=&quot; + declared</span>
+<span class="fc bfc" id="L706" title="All 4 branches covered.">                boolean coherent = declared.equals(checkout)</span>
+<span class="fc bfc" id="L707" title="All 2 branches covered.">                        &amp;&amp; (recorded == null || recorded.equals(declared));</span>
+<span class="fc bfc" id="L708" title="All 2 branches covered.">                if (!coherent) {</span>
+<span class="fc" id="L709">                    disagreements.add(name + &quot;: yaml=&quot; + declared</span>
                             + &quot;, checkout=&quot; + checkout
                             + &quot;, vcs-state=&quot;
-<span class="fc bfc" id="L684" title="All 2 branches covered.">                            + (recorded == null ? &quot;(none)&quot; : recorded));</span>
+<span class="fc bfc" id="L712" title="All 2 branches covered.">                            + (recorded == null ? &quot;(none)&quot; : recorded));</span>
                 }
-<span class="fc" id="L686">            }</span>
+<span class="fc" id="L714">            }</span>
 
-<span class="fc bfc" id="L688" title="All 2 branches covered.">            if (disagreements.isEmpty()) return Optional.empty();</span>
+<span class="fc bfc" id="L716" title="All 2 branches covered.">            if (disagreements.isEmpty()) return Optional.empty();</span>
 
-<span class="fc" id="L690">            StringBuilder sb = new StringBuilder();</span>
-<span class="fc" id="L691">            sb.append(disagreements.size())</span>
-<span class="fc" id="L692">                    .append(&quot; subproject(s) disagree across workspace.yaml / &quot;)</span>
-<span class="fc" id="L693">                    .append(&quot;checkout / .ike/vcs-state:\n&quot;);</span>
-<span class="fc bfc" id="L694" title="All 2 branches covered.">            for (String d : disagreements) {</span>
-<span class="fc" id="L695">                sb.append(&quot;    • &quot;).append(d).append('\n');</span>
-<span class="fc" id="L696">            }</span>
-<span class="fc" id="L697">            sb.append(&quot;  The VCS bridge treats .ike/vcs-state as the branch of\n&quot;);</span>
-<span class="fc" id="L698">            sb.append(&quot;  record: a checkout that disagrees with it is switched\n&quot;);</span>
-<span class="fc" id="L699">            sb.append(&quot;  back by the next ws:* goal's sync, so silent drift\n&quot;);</span>
-<span class="fc" id="L700">            sb.append(&quot;  compounds (ike-issues#904).\n&quot;);</span>
-<span class="fc" id="L701">            sb.append(&quot;  Align checkouts AND bridge state to the manifest:\n&quot;);</span>
-<span class="fc" id="L702">            sb.append(&quot;    mvn &quot;).append(WsGoal.RECONCILE_BRANCHES_PUBLISH.qualified())</span>
-<span class="fc" id="L703">                    .append(&quot; -Dfrom=manifest\n&quot;);</span>
-<span class="fc" id="L704">            sb.append(&quot;  Or accept the checkouts as truth and amend workspace.yaml:\n&quot;);</span>
-<span class="fc" id="L705">            sb.append(&quot;    mvn &quot;).append(WsGoal.RECONCILE_BRANCHES_PUBLISH.qualified());</span>
-<span class="fc" id="L706">            return Optional.of(sb.toString());</span>
+<span class="fc" id="L718">            StringBuilder sb = new StringBuilder();</span>
+<span class="fc" id="L719">            sb.append(disagreements.size())</span>
+<span class="fc" id="L720">                    .append(&quot; subproject(s) disagree across workspace.yaml / &quot;)</span>
+<span class="fc" id="L721">                    .append(&quot;checkout / .ike/vcs-state:\n&quot;);</span>
+<span class="fc bfc" id="L722" title="All 2 branches covered.">            for (String d : disagreements) {</span>
+<span class="fc" id="L723">                sb.append(&quot;    • &quot;).append(d).append('\n');</span>
+<span class="fc" id="L724">            }</span>
+<span class="fc" id="L725">            sb.append(&quot;  The VCS bridge treats .ike/vcs-state as the branch of\n&quot;);</span>
+<span class="fc" id="L726">            sb.append(&quot;  record: a checkout that disagrees with it is switched\n&quot;);</span>
+<span class="fc" id="L727">            sb.append(&quot;  back by the next ws:* goal's sync, so silent drift\n&quot;);</span>
+<span class="fc" id="L728">            sb.append(&quot;  compounds (ike-issues#904).\n&quot;);</span>
+<span class="fc" id="L729">            sb.append(&quot;  Align checkouts AND bridge state to the manifest:\n&quot;);</span>
+<span class="fc" id="L730">            sb.append(&quot;    mvn &quot;).append(WsGoal.RECONCILE_BRANCHES_PUBLISH.qualified())</span>
+<span class="fc" id="L731">                    .append(&quot; -Dfrom=manifest\n&quot;);</span>
+<span class="fc" id="L732">            sb.append(&quot;  Or accept the checkouts as truth and amend workspace.yaml:\n&quot;);</span>
+<span class="fc" id="L733">            sb.append(&quot;    mvn &quot;).append(WsGoal.RECONCILE_BRANCHES_PUBLISH.qualified());</span>
+<span class="fc" id="L734">            return Optional.of(sb.toString());</span>
         }
     },
 
@@ -733,71 +761,71 @@ import java.util.Set;
      * &lt;p&gt;Costs one network round-trip per member, so it belongs on goals
      * that are about to do far more network work anyway.
      */
-<span class="fc" id="L736">    PUSH_ACCESS(&quot;Every member's origin accepts a push from this operator&quot;) {</span>
+<span class="fc" id="L764">    PUSH_ACCESS(&quot;Every member's origin accepts a push from this operator&quot;) {</span>
         @Override
         public Optional&lt;String&gt; check(PreflightContext ctx) {
-<span class="fc" id="L739">            File root = ctx.workspaceRoot();</span>
-<span class="fc" id="L740">            Map&lt;String, File&gt; targets = new LinkedHashMap&lt;&gt;();</span>
-<span class="pc bpc" id="L741" title="1 of 2 branches missed.">            if (ctx.subprojects() != null) {</span>
-<span class="fc bfc" id="L742" title="All 2 branches covered.">                for (String name : ctx.subprojects()) {</span>
-<span class="fc" id="L743">                    targets.put(name, new File(root, name));</span>
-<span class="fc" id="L744">                }</span>
+<span class="fc" id="L767">            File root = ctx.workspaceRoot();</span>
+<span class="fc" id="L768">            Map&lt;String, File&gt; targets = new LinkedHashMap&lt;&gt;();</span>
+<span class="pc bpc" id="L769" title="1 of 2 branches missed.">            if (ctx.subprojects() != null) {</span>
+<span class="fc bfc" id="L770" title="All 2 branches covered.">                for (String name : ctx.subprojects()) {</span>
+<span class="fc" id="L771">                    targets.put(name, new File(root, name));</span>
+<span class="fc" id="L772">                }</span>
             }
-<span class="fc" id="L746">            targets.put(WORKSPACE_ROOT_NAME, root);</span>
+<span class="fc" id="L774">            targets.put(WORKSPACE_ROOT_NAME, root);</span>
 
-<span class="fc" id="L748">            List&lt;String&gt; denied = new ArrayList&lt;&gt;();</span>
-<span class="fc" id="L749">            List&lt;String&gt; undetermined = new ArrayList&lt;&gt;();</span>
-<span class="fc bfc" id="L750" title="All 2 branches covered.">            for (Map.Entry&lt;String, File&gt; entry : targets.entrySet()) {</span>
-<span class="fc" id="L751">                File dir = entry.getValue();</span>
-<span class="fc bfc" id="L752" title="All 2 branches covered.">                if (!new File(dir, &quot;.git&quot;).exists()) continue;</span>
-<span class="fc bfc" id="L753" title="All 2 branches covered.">                if (!ReleaseSupport.hasRemote(dir, DEFAULT_REMOTE)) continue;</span>
-<span class="fc" id="L754">                String branch = currentBranchOf(dir);</span>
-<span class="pc bpc" id="L755" title="1 of 2 branches missed.">                if (branch.isEmpty()) continue; // detached — nothing to probe</span>
-<span class="fc" id="L756">                VcsOperations.PushAccess access =</span>
-<span class="fc" id="L757">                        VcsOperations.probePushAccess(dir, DEFAULT_REMOTE, branch);</span>
-<span class="fc" id="L758">                String label = entry.getKey() + &quot; (&quot; + branch + &quot;)&quot;;</span>
-<span class="pc bpc" id="L759" title="3 of 4 branches missed.">                switch (access.status()) {</span>
-<span class="fc" id="L760">                    case WRITABLE -&gt; { }</span>
-<span class="nc" id="L761">                    case DENIED -&gt; denied.add(label + &quot;:\n&quot;</span>
-<span class="nc" id="L762">                            + indent(access.detail()));</span>
-<span class="nc" id="L763">                    case UNDETERMINED -&gt; undetermined.add(label + &quot;:\n&quot;</span>
-<span class="nc" id="L764">                            + indent(access.detail()));</span>
+<span class="fc" id="L776">            List&lt;String&gt; denied = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L777">            List&lt;String&gt; undetermined = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L778" title="All 2 branches covered.">            for (Map.Entry&lt;String, File&gt; entry : targets.entrySet()) {</span>
+<span class="fc" id="L779">                File dir = entry.getValue();</span>
+<span class="fc bfc" id="L780" title="All 2 branches covered.">                if (!new File(dir, &quot;.git&quot;).exists()) continue;</span>
+<span class="fc bfc" id="L781" title="All 2 branches covered.">                if (!ReleaseSupport.hasRemote(dir, DEFAULT_REMOTE)) continue;</span>
+<span class="fc" id="L782">                String branch = currentBranchOf(dir);</span>
+<span class="pc bpc" id="L783" title="1 of 2 branches missed.">                if (branch.isEmpty()) continue; // detached — nothing to probe</span>
+<span class="fc" id="L784">                VcsOperations.PushAccess access =</span>
+<span class="fc" id="L785">                        VcsOperations.probePushAccess(dir, DEFAULT_REMOTE, branch);</span>
+<span class="fc" id="L786">                String label = entry.getKey() + &quot; (&quot; + branch + &quot;)&quot;;</span>
+<span class="pc bpc" id="L787" title="3 of 4 branches missed.">                switch (access.status()) {</span>
+<span class="fc" id="L788">                    case WRITABLE -&gt; { }</span>
+<span class="nc" id="L789">                    case DENIED -&gt; denied.add(label + &quot;:\n&quot;</span>
+<span class="nc" id="L790">                            + indent(access.detail()));</span>
+<span class="nc" id="L791">                    case UNDETERMINED -&gt; undetermined.add(label + &quot;:\n&quot;</span>
+<span class="nc" id="L792">                            + indent(access.detail()));</span>
                 }
-<span class="fc" id="L766">            }</span>
+<span class="fc" id="L794">            }</span>
 
-<span class="pc bpc" id="L768" title="2 of 4 branches missed.">            if (denied.isEmpty() &amp;&amp; undetermined.isEmpty()) {</span>
-<span class="fc" id="L769">                return Optional.empty();</span>
+<span class="pc bpc" id="L796" title="2 of 4 branches missed.">            if (denied.isEmpty() &amp;&amp; undetermined.isEmpty()) {</span>
+<span class="fc" id="L797">                return Optional.empty();</span>
             }
 
-<span class="nc" id="L772">            StringBuilder sb = new StringBuilder();</span>
-<span class="nc bnc" id="L773" title="All 2 branches missed.">            if (!denied.isEmpty()) {</span>
-<span class="nc" id="L774">                sb.append(denied.size())</span>
-<span class="nc" id="L775">                        .append(&quot; member(s) refuse a push from this operator:\n&quot;);</span>
-<span class="nc bnc" id="L776" title="All 2 branches missed.">                for (String d : denied) {</span>
-<span class="nc" id="L777">                    sb.append(&quot;    • &quot;).append(d).append('\n');</span>
-<span class="nc" id="L778">                }</span>
+<span class="nc" id="L800">            StringBuilder sb = new StringBuilder();</span>
+<span class="nc bnc" id="L801" title="All 2 branches missed.">            if (!denied.isEmpty()) {</span>
+<span class="nc" id="L802">                sb.append(denied.size())</span>
+<span class="nc" id="L803">                        .append(&quot; member(s) refuse a push from this operator:\n&quot;);</span>
+<span class="nc bnc" id="L804" title="All 2 branches missed.">                for (String d : denied) {</span>
+<span class="nc" id="L805">                    sb.append(&quot;    • &quot;).append(d).append('\n');</span>
+<span class="nc" id="L806">                }</span>
             }
-<span class="nc bnc" id="L780" title="All 2 branches missed.">            if (!undetermined.isEmpty()) {</span>
-<span class="nc" id="L781">                sb.append(undetermined.size())</span>
-<span class="nc" id="L782">                        .append(&quot; member(s) could not be probed &quot;)</span>
-<span class="nc" id="L783">                        .append(&quot;(offline, or an unrecognized git error):\n&quot;);</span>
-<span class="nc bnc" id="L784" title="All 2 branches missed.">                for (String u : undetermined) {</span>
-<span class="nc" id="L785">                    sb.append(&quot;    • &quot;).append(u).append('\n');</span>
-<span class="nc" id="L786">                }</span>
+<span class="nc bnc" id="L808" title="All 2 branches missed.">            if (!undetermined.isEmpty()) {</span>
+<span class="nc" id="L809">                sb.append(undetermined.size())</span>
+<span class="nc" id="L810">                        .append(&quot; member(s) could not be probed &quot;)</span>
+<span class="nc" id="L811">                        .append(&quot;(offline, or an unrecognized git error):\n&quot;);</span>
+<span class="nc bnc" id="L812" title="All 2 branches missed.">                for (String u : undetermined) {</span>
+<span class="nc" id="L813">                    sb.append(&quot;    • &quot;).append(u).append('\n');</span>
+<span class="nc" id="L814">                }</span>
             }
-<span class="nc" id="L788">            sb.append(&quot;  Nothing has been mutated — this check runs before\n&quot;);</span>
-<span class="nc" id="L789">            sb.append(&quot;  any squash, commit, or push, so the working set is\n&quot;);</span>
-<span class="nc" id="L790">            sb.append(&quot;  still coherent.\n&quot;);</span>
-<span class="nc bnc" id="L791" title="All 2 branches missed.">            if (!denied.isEmpty()) {</span>
-<span class="nc" id="L792">                sb.append(&quot;  To resolve, for each member above either:\n&quot;);</span>
-<span class="nc" id="L793">                sb.append(&quot;    • have an admin grant write access to the\n&quot;);</span>
-<span class="nc" id="L794">                sb.append(&quot;      repository (a read-only collaborator can\n&quot;);</span>
-<span class="nc" id="L795">                sb.append(&quot;      fetch and clone but not push), or\n&quot;);</span>
-<span class="nc" id="L796">                sb.append(&quot;    • check the remote URL and the SSH identity it\n&quot;);</span>
-<span class="nc" id="L797">                sb.append(&quot;      selects — `git -C &lt;member&gt; remote -v` — since\n&quot;);</span>
-<span class="nc" id="L798">                sb.append(&quot;      a host alias can route to the wrong account.\n&quot;);</span>
+<span class="nc" id="L816">            sb.append(&quot;  Nothing has been mutated — this check runs before\n&quot;);</span>
+<span class="nc" id="L817">            sb.append(&quot;  any squash, commit, or push, so the working set is\n&quot;);</span>
+<span class="nc" id="L818">            sb.append(&quot;  still coherent.\n&quot;);</span>
+<span class="nc bnc" id="L819" title="All 2 branches missed.">            if (!denied.isEmpty()) {</span>
+<span class="nc" id="L820">                sb.append(&quot;  To resolve, for each member above either:\n&quot;);</span>
+<span class="nc" id="L821">                sb.append(&quot;    • have an admin grant write access to the\n&quot;);</span>
+<span class="nc" id="L822">                sb.append(&quot;      repository (a read-only collaborator can\n&quot;);</span>
+<span class="nc" id="L823">                sb.append(&quot;      fetch and clone but not push), or\n&quot;);</span>
+<span class="nc" id="L824">                sb.append(&quot;    • check the remote URL and the SSH identity it\n&quot;);</span>
+<span class="nc" id="L825">                sb.append(&quot;      selects — `git -C &lt;member&gt; remote -v` — since\n&quot;);</span>
+<span class="nc" id="L826">                sb.append(&quot;      a host alias can route to the wrong account.\n&quot;);</span>
             }
-<span class="nc" id="L800">            return Optional.of(sb.toString().stripTrailing());</span>
+<span class="nc" id="L828">            return Optional.of(sb.toString().stripTrailing());</span>
         }
     };
 
@@ -815,22 +843,22 @@ import java.util.Set;
      * @return the message with every line indented, never {@code null}
      */
     static String indent(String text) {
-<span class="nc bnc" id="L818" title="All 4 branches missed.">        if (text == null || text.isBlank()) return &quot;        (no output)&quot;;</span>
-<span class="nc" id="L819">        return text.lines()</span>
-<span class="nc" id="L820">                .map(l -&gt; &quot;        &quot; + l.strip())</span>
-<span class="nc" id="L821">                .reduce((a, b) -&gt; a + &quot;\n&quot; + b)</span>
-<span class="nc" id="L822">                .orElse(&quot;&quot;);</span>
+<span class="nc bnc" id="L846" title="All 4 branches missed.">        if (text == null || text.isBlank()) return &quot;        (no output)&quot;;</span>
+<span class="nc" id="L847">        return text.lines()</span>
+<span class="nc" id="L848">                .map(l -&gt; &quot;        &quot; + l.strip())</span>
+<span class="nc" id="L849">                .reduce((a, b) -&gt; a + &quot;\n&quot; + b)</span>
+<span class="nc" id="L850">                .orElse(&quot;&quot;);</span>
     }
 
     private final String description;
 
-<span class="fc" id="L827">    PreflightCondition(String description) {</span>
-<span class="fc" id="L828">        this.description = description;</span>
-<span class="fc" id="L829">    }</span>
+<span class="fc" id="L855">    PreflightCondition(String description) {</span>
+<span class="fc" id="L856">        this.description = description;</span>
+<span class="fc" id="L857">    }</span>
 
     /** Short human description of what this condition enforces. */
     public String description() {
-<span class="fc" id="L833">        return description;</span>
+<span class="fc" id="L861">        return description;</span>
     }
 
     /**
@@ -846,10 +874,10 @@ import java.util.Set;
 
     static String gitStatus(File dir) {
         try {
-<span class="fc" id="L849">            return ReleaseSupport.execCapture(dir,</span>
-<span class="fc" id="L850">                    &quot;git&quot;, &quot;status&quot;, &quot;--porcelain&quot;).trim();</span>
-<span class="nc" id="L851">        } catch (MojoException e) {</span>
-<span class="nc" id="L852">            return &quot;&quot;;</span>
+<span class="fc" id="L877">            return ReleaseSupport.execCapture(dir,</span>
+<span class="fc" id="L878">                    &quot;git&quot;, &quot;status&quot;, &quot;--porcelain&quot;).trim();</span>
+<span class="nc" id="L879">        } catch (MojoException e) {</span>
+<span class="nc" id="L880">            return &quot;&quot;;</span>
         }
     }
 
@@ -863,11 +891,11 @@ import java.util.Set;
      */
     static String currentBranchOf(File dir) {
         try {
-<span class="fc" id="L866">            String out = ReleaseSupport.execCapture(dir,</span>
+<span class="fc" id="L894">            String out = ReleaseSupport.execCapture(dir,</span>
                     &quot;git&quot;, &quot;branch&quot;, &quot;--show-current&quot;);
-<span class="pc bpc" id="L868" title="1 of 2 branches missed.">            return out == null ? &quot;&quot; : out.trim();</span>
-<span class="nc" id="L869">        } catch (MojoException e) {</span>
-<span class="nc" id="L870">            return &quot;&quot;;</span>
+<span class="pc bpc" id="L896" title="1 of 2 branches missed.">            return out == null ? &quot;&quot; : out.trim();</span>
+<span class="nc" id="L897">        } catch (MojoException e) {</span>
+<span class="nc" id="L898">            return &quot;&quot;;</span>
         }
     }
 
@@ -890,19 +918,19 @@ import java.util.Set;
      * @return {@code true} when at least one entry matches
      */
     static boolean containsGhPagesLeakPattern(String porcelain) {
-<span class="fc bfc" id="L893" title="All 4 branches covered.">        if (porcelain == null || porcelain.isBlank()) return false;</span>
-<span class="fc bfc" id="L894" title="All 2 branches covered.">        for (String line : porcelain.split(&quot;\n&quot;)) {</span>
-<span class="pc bpc" id="L895" title="1 of 2 branches missed.">            String path = line.length() &gt; 3 ? line.substring(3).trim() : &quot;&quot;;</span>
-<span class="fc bfc" id="L896" title="All 2 branches covered.">            if (path.endsWith(&quot;/bom.json&quot;)</span>
-<span class="fc bfc" id="L897" title="All 2 branches covered.">                    || path.endsWith(&quot;/built-with.html&quot;)</span>
-<span class="pc bpc" id="L898" title="1 of 2 branches missed.">                    || path.endsWith(&quot;/dependencies.html&quot;)</span>
-<span class="pc bpc" id="L899" title="1 of 2 branches missed.">                    || path.endsWith(&quot;/dependency-management.html&quot;)</span>
-<span class="fc bfc" id="L900" title="All 2 branches covered.">                    || path.endsWith(&quot;/distribution-management.html&quot;)</span>
-<span class="pc bpc" id="L901" title="1 of 2 branches missed.">                    || path.endsWith(&quot;/project-info.html&quot;)) {</span>
-<span class="fc" id="L902">                return true;</span>
+<span class="fc bfc" id="L921" title="All 4 branches covered.">        if (porcelain == null || porcelain.isBlank()) return false;</span>
+<span class="fc bfc" id="L922" title="All 2 branches covered.">        for (String line : porcelain.split(&quot;\n&quot;)) {</span>
+<span class="pc bpc" id="L923" title="1 of 2 branches missed.">            String path = line.length() &gt; 3 ? line.substring(3).trim() : &quot;&quot;;</span>
+<span class="fc bfc" id="L924" title="All 2 branches covered.">            if (path.endsWith(&quot;/bom.json&quot;)</span>
+<span class="fc bfc" id="L925" title="All 2 branches covered.">                    || path.endsWith(&quot;/built-with.html&quot;)</span>
+<span class="pc bpc" id="L926" title="1 of 2 branches missed.">                    || path.endsWith(&quot;/dependencies.html&quot;)</span>
+<span class="pc bpc" id="L927" title="1 of 2 branches missed.">                    || path.endsWith(&quot;/dependency-management.html&quot;)</span>
+<span class="fc bfc" id="L928" title="All 2 branches covered.">                    || path.endsWith(&quot;/distribution-management.html&quot;)</span>
+<span class="pc bpc" id="L929" title="1 of 2 branches missed.">                    || path.endsWith(&quot;/project-info.html&quot;)) {</span>
+<span class="fc" id="L930">                return true;</span>
             }
         }
-<span class="fc" id="L905">        return false;</span>
+<span class="fc" id="L933">        return false;</span>
     }
 
     /**
@@ -919,14 +947,14 @@ import java.util.Set;
      * @return distinct artifactIds discovered across the workspace
      */
     static List&lt;String&gt; collectCascadeArtifactIds(PreflightContext ctx) {
-<span class="fc" id="L922">        File root = ctx.workspaceRoot();</span>
-<span class="fc" id="L923">        java.util.LinkedHashSet&lt;String&gt; seen = new java.util.LinkedHashSet&lt;String&gt;();</span>
-<span class="fc" id="L924">        addArtifactIdIfPresent(new File(root, &quot;pom.xml&quot;), seen);</span>
-<span class="fc bfc" id="L925" title="All 2 branches covered.">        for (String name : ctx.subprojects()) {</span>
-<span class="fc" id="L926">            addArtifactIdIfPresent(new File(new File(root, name), &quot;pom.xml&quot;),</span>
+<span class="fc" id="L950">        File root = ctx.workspaceRoot();</span>
+<span class="fc" id="L951">        java.util.LinkedHashSet&lt;String&gt; seen = new java.util.LinkedHashSet&lt;String&gt;();</span>
+<span class="fc" id="L952">        addArtifactIdIfPresent(new File(root, &quot;pom.xml&quot;), seen);</span>
+<span class="fc bfc" id="L953" title="All 2 branches covered.">        for (String name : ctx.subprojects()) {</span>
+<span class="fc" id="L954">            addArtifactIdIfPresent(new File(new File(root, name), &quot;pom.xml&quot;),</span>
                     seen);
-<span class="fc" id="L928">        }</span>
-<span class="fc" id="L929">        return new ArrayList&lt;&gt;(seen);</span>
+<span class="fc" id="L956">        }</span>
+<span class="fc" id="L957">        return new ArrayList&lt;&gt;(seen);</span>
     }
 
     /**
@@ -940,18 +968,18 @@ import java.util.Set;
      *         POM (preflights degrade rather than fail on IO)
      */
     private static List&lt;File&gt; memberPoms(File memberDir) {
-<span class="fc" id="L943">        java.nio.file.Path root = memberDir.toPath();</span>
-<span class="fc" id="L944">        try (java.util.stream.Stream&lt;java.nio.file.Path&gt; tree =</span>
-<span class="fc" id="L945">                     java.nio.file.Files.walk(root)) {</span>
-<span class="fc" id="L946">            return tree</span>
-<span class="fc" id="L947">                    .filter(p -&gt; p.getFileName().toString().equals(&quot;pom.xml&quot;))</span>
-<span class="pc bpc" id="L948" title="1 of 2 branches missed.">                    .filter(p -&gt; !p.toString().contains(</span>
+<span class="fc" id="L971">        java.nio.file.Path root = memberDir.toPath();</span>
+<span class="fc" id="L972">        try (java.util.stream.Stream&lt;java.nio.file.Path&gt; tree =</span>
+<span class="fc" id="L973">                     java.nio.file.Files.walk(root)) {</span>
+<span class="fc" id="L974">            return tree</span>
+<span class="fc" id="L975">                    .filter(p -&gt; p.getFileName().toString().equals(&quot;pom.xml&quot;))</span>
+<span class="pc bpc" id="L976" title="1 of 2 branches missed.">                    .filter(p -&gt; !p.toString().contains(</span>
                             File.separator + &quot;target&quot; + File.separator))
-<span class="pc bpc" id="L950" title="1 of 2 branches missed.">                    .filter(p -&gt; !nestedRepositoryBetween(root, p))</span>
-<span class="fc" id="L951">                    .map(java.nio.file.Path::toFile)</span>
-<span class="fc" id="L952">                    .toList();</span>
-<span class="nc" id="L953">        } catch (IOException e) {</span>
-<span class="nc" id="L954">            return List.of(new File(memberDir, &quot;pom.xml&quot;));</span>
+<span class="pc bpc" id="L978" title="1 of 2 branches missed.">                    .filter(p -&gt; !nestedRepositoryBetween(root, p))</span>
+<span class="fc" id="L979">                    .map(java.nio.file.Path::toFile)</span>
+<span class="fc" id="L980">                    .toList();</span>
+<span class="nc" id="L981">        } catch (IOException e) {</span>
+<span class="nc" id="L982">            return List.of(new File(memberDir, &quot;pom.xml&quot;));</span>
         }
     }
 
@@ -968,12 +996,12 @@ import java.util.Set;
      */
     private static boolean nestedRepositoryBetween(java.nio.file.Path repoRoot,
                                                     java.nio.file.Path pom) {
-<span class="fc" id="L971">        java.nio.file.Path dir = pom.getParent();</span>
-<span class="pc bpc" id="L972" title="1 of 4 branches missed.">        while (dir != null &amp;&amp; !dir.equals(repoRoot)) {</span>
-<span class="pc bpc" id="L973" title="1 of 2 branches missed.">            if (java.nio.file.Files.exists(dir.resolve(&quot;.git&quot;))) return true;</span>
-<span class="fc" id="L974">            dir = dir.getParent();</span>
+<span class="fc" id="L999">        java.nio.file.Path dir = pom.getParent();</span>
+<span class="pc bpc" id="L1000" title="1 of 4 branches missed.">        while (dir != null &amp;&amp; !dir.equals(repoRoot)) {</span>
+<span class="pc bpc" id="L1001" title="1 of 2 branches missed.">            if (java.nio.file.Files.exists(dir.resolve(&quot;.git&quot;))) return true;</span>
+<span class="fc" id="L1002">            dir = dir.getParent();</span>
         }
-<span class="fc" id="L976">        return false;</span>
+<span class="fc" id="L1004">        return false;</span>
     }
 
     /**
@@ -994,45 +1022,45 @@ import java.util.Set;
      */
     private static Set&lt;String&gt; ownCoordinateKeys(List&lt;File&gt; poms,
                                                   File memberDir) {
-<span class="fc" id="L997">        Set&lt;String&gt; keys = new java.util.LinkedHashSet&lt;&gt;();</span>
+<span class="fc" id="L1025">        Set&lt;String&gt; keys = new java.util.LinkedHashSet&lt;&gt;();</span>
         // Depth-sorted so parents resolve before the modules that
         // inherit from them: Maven 4.1 modules may declare an empty
         // &lt;parent/&gt; and no groupId (tinkar-core's reasoner aggregator
         // does), inheriting the groupId from the nearest ancestor
         // module by directory — the same resolution the workspace
         // extension's index performs.
-<span class="fc" id="L1004">        List&lt;File&gt; ordered = new ArrayList&lt;&gt;(poms);</span>
-<span class="fc" id="L1005">        ordered.sort(java.util.Comparator.comparingInt(</span>
-<span class="fc" id="L1006">                p -&gt; p.toPath().getNameCount()));</span>
-<span class="fc" id="L1007">        Map&lt;java.nio.file.Path, String&gt; groupByDir = new LinkedHashMap&lt;&gt;();</span>
-<span class="fc bfc" id="L1008" title="All 2 branches covered.">        for (File pom : ordered) {</span>
+<span class="fc" id="L1032">        List&lt;File&gt; ordered = new ArrayList&lt;&gt;(poms);</span>
+<span class="fc" id="L1033">        ordered.sort(java.util.Comparator.comparingInt(</span>
+<span class="fc" id="L1034">                p -&gt; p.toPath().getNameCount()));</span>
+<span class="fc" id="L1035">        Map&lt;java.nio.file.Path, String&gt; groupByDir = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L1036" title="All 2 branches covered.">        for (File pom : ordered) {</span>
             try {
-<span class="fc" id="L1010">                org.apache.maven.api.model.Model model =</span>
-<span class="fc" id="L1011">                        network.ike.plugin.ws.PomModel.parse(pom.toPath())</span>
-<span class="fc" id="L1012">                                .model();</span>
-<span class="pc bpc" id="L1013" title="1 of 2 branches missed.">                String artifactId = model.getArtifactId() != null</span>
-<span class="fc" id="L1014">                        ? model.getArtifactId()</span>
+<span class="fc" id="L1038">                org.apache.maven.api.model.Model model =</span>
+<span class="fc" id="L1039">                        network.ike.plugin.ws.PomModel.parse(pom.toPath())</span>
+<span class="fc" id="L1040">                                .model();</span>
+<span class="pc bpc" id="L1041" title="1 of 2 branches missed.">                String artifactId = model.getArtifactId() != null</span>
+<span class="fc" id="L1042">                        ? model.getArtifactId()</span>
                         // Maven 4.1 inference: an absent artifactId is
                         // the module's directory name.
-<span class="pc" id="L1017">                        : pom.getParentFile().getName();</span>
-<span class="fc bfc" id="L1018" title="All 2 branches covered.">                String groupId = model.getGroupId() != null</span>
-<span class="fc" id="L1019">                        ? model.getGroupId()</span>
-<span class="pc bpc" id="L1020" title="1 of 2 branches missed.">                        : model.getParent() != null</span>
-<span class="fc bfc" id="L1021" title="All 2 branches covered.">                                &amp;&amp; model.getParent().getGroupId() != null</span>
-<span class="fc" id="L1022">                                ? model.getParent().getGroupId()</span>
-<span class="fc" id="L1023">                                : nearestAncestorGroupId(groupByDir,</span>
-<span class="fc" id="L1024">                                        memberDir.toPath(),</span>
-<span class="fc" id="L1025">                                        pom.getParentFile().toPath());</span>
-<span class="fc" id="L1026">                keys.add(artifactId);</span>
-<span class="pc bpc" id="L1027" title="2 of 4 branches missed.">                if (groupId != null &amp;&amp; !groupId.contains(&quot;${&quot;)) {</span>
-<span class="fc" id="L1028">                    groupByDir.put(pom.getParentFile().toPath(), groupId);</span>
-<span class="fc" id="L1029">                    keys.add(groupId + &quot;:&quot; + artifactId);</span>
+<span class="pc" id="L1045">                        : pom.getParentFile().getName();</span>
+<span class="fc bfc" id="L1046" title="All 2 branches covered.">                String groupId = model.getGroupId() != null</span>
+<span class="fc" id="L1047">                        ? model.getGroupId()</span>
+<span class="pc bpc" id="L1048" title="1 of 2 branches missed.">                        : model.getParent() != null</span>
+<span class="fc bfc" id="L1049" title="All 2 branches covered.">                                &amp;&amp; model.getParent().getGroupId() != null</span>
+<span class="fc" id="L1050">                                ? model.getParent().getGroupId()</span>
+<span class="fc" id="L1051">                                : nearestAncestorGroupId(groupByDir,</span>
+<span class="fc" id="L1052">                                        memberDir.toPath(),</span>
+<span class="fc" id="L1053">                                        pom.getParentFile().toPath());</span>
+<span class="fc" id="L1054">                keys.add(artifactId);</span>
+<span class="pc bpc" id="L1055" title="2 of 4 branches missed.">                if (groupId != null &amp;&amp; !groupId.contains(&quot;${&quot;)) {</span>
+<span class="fc" id="L1056">                    groupByDir.put(pom.getParentFile().toPath(), groupId);</span>
+<span class="fc" id="L1057">                    keys.add(groupId + &quot;:&quot; + artifactId);</span>
                 }
-<span class="nc" id="L1031">            } catch (IOException e) {</span>
+<span class="nc" id="L1059">            } catch (IOException e) {</span>
                 // Best-effort — preflight does not fail on read errors.
-<span class="fc" id="L1033">            }</span>
-<span class="fc" id="L1034">        }</span>
-<span class="fc" id="L1035">        return keys;</span>
+<span class="fc" id="L1061">            }</span>
+<span class="fc" id="L1062">        }</span>
+<span class="fc" id="L1063">        return keys;</span>
     }
 
     /**
@@ -1049,13 +1077,13 @@ import java.util.Set;
     private static String nearestAncestorGroupId(
             Map&lt;java.nio.file.Path, String&gt; groupByDir,
             java.nio.file.Path repoRoot, java.nio.file.Path moduleDir) {
-<span class="fc" id="L1052">        java.nio.file.Path dir = moduleDir.getParent();</span>
-<span class="pc bpc" id="L1053" title="2 of 4 branches missed.">        while (dir != null &amp;&amp; dir.startsWith(repoRoot)) {</span>
-<span class="fc" id="L1054">            String groupId = groupByDir.get(dir);</span>
-<span class="pc bpc" id="L1055" title="1 of 2 branches missed.">            if (groupId != null) return groupId;</span>
-<span class="nc" id="L1056">            dir = dir.getParent();</span>
-<span class="nc" id="L1057">        }</span>
-<span class="nc" id="L1058">        return null;</span>
+<span class="fc" id="L1080">        java.nio.file.Path dir = moduleDir.getParent();</span>
+<span class="pc bpc" id="L1081" title="2 of 4 branches missed.">        while (dir != null &amp;&amp; dir.startsWith(repoRoot)) {</span>
+<span class="fc" id="L1082">            String groupId = groupByDir.get(dir);</span>
+<span class="pc bpc" id="L1083" title="1 of 2 branches missed.">            if (groupId != null) return groupId;</span>
+<span class="nc" id="L1084">            dir = dir.getParent();</span>
+<span class="nc" id="L1085">        }</span>
+<span class="nc" id="L1086">        return null;</span>
     }
 
     /**
@@ -1078,39 +1106,39 @@ import java.util.Set;
     private static boolean cycleResolvesReference(
             PreflightContext ctx, Set&lt;String&gt; ownKeys,
             SnapshotScanner.Violation violation) {
-<span class="fc" id="L1081">        String location = violation.location();</span>
+<span class="fc" id="L1109">        String location = violation.location();</span>
         String ga;
-<span class="fc bfc" id="L1083" title="All 2 branches covered.">        if (location.endsWith(&quot;]&quot;)) {</span>
+<span class="fc bfc" id="L1111" title="All 2 branches covered.">        if (location.endsWith(&quot;]&quot;)) {</span>
             // Parent sites format as &quot;parent[groupId:artifactId]&quot;.
-<span class="fc" id="L1085">            int open = location.lastIndexOf('[');</span>
-<span class="fc" id="L1086">            ga = location.substring(open + 1, location.length() - 1);</span>
-<span class="fc" id="L1087">        } else {</span>
-<span class="fc" id="L1088">            ga = location.substring(location.lastIndexOf('/') + 1);</span>
+<span class="fc" id="L1113">            int open = location.lastIndexOf('[');</span>
+<span class="fc" id="L1114">            ga = location.substring(open + 1, location.length() - 1);</span>
+<span class="fc" id="L1115">        } else {</span>
+<span class="fc" id="L1116">            ga = location.substring(location.lastIndexOf('/') + 1);</span>
         }
-<span class="pc bpc" id="L1090" title="1 of 2 branches missed.">        Set&lt;String&gt; released = ctx.missionReleasedArtifacts() == null</span>
-<span class="pc" id="L1091">                ? Set.of() : ctx.missionReleasedArtifacts();</span>
-<span class="fc bfc" id="L1092" title="All 4 branches covered.">        if (ownKeys.contains(ga) || released.contains(ga)) {</span>
-<span class="fc" id="L1093">            return true;</span>
+<span class="pc bpc" id="L1118" title="1 of 2 branches missed.">        Set&lt;String&gt; released = ctx.missionReleasedArtifacts() == null</span>
+<span class="pc" id="L1119">                ? Set.of() : ctx.missionReleasedArtifacts();</span>
+<span class="fc bfc" id="L1120" title="All 4 branches covered.">        if (ownKeys.contains(ga) || released.contains(ga)) {</span>
+<span class="fc" id="L1121">            return true;</span>
         }
-<span class="fc" id="L1095">        int colon = ga.lastIndexOf(':');</span>
-<span class="pc bpc" id="L1096" title="1 of 2 branches missed.">        if (colon &lt; 0) {</span>
-<span class="nc" id="L1097">            return false;</span>
+<span class="fc" id="L1123">        int colon = ga.lastIndexOf(':');</span>
+<span class="pc bpc" id="L1124" title="1 of 2 branches missed.">        if (colon &lt; 0) {</span>
+<span class="nc" id="L1125">            return false;</span>
         }
-<span class="fc" id="L1099">        String groupId = ga.substring(0, colon);</span>
-<span class="fc bfc" id="L1100" title="All 2 branches covered.">        if (!groupId.contains(&quot;${&quot;)) {</span>
-<span class="fc" id="L1101">            return false;</span>
+<span class="fc" id="L1127">        String groupId = ga.substring(0, colon);</span>
+<span class="fc bfc" id="L1128" title="All 2 branches covered.">        if (!groupId.contains(&quot;${&quot;)) {</span>
+<span class="fc" id="L1129">            return false;</span>
         }
-<span class="fc" id="L1103">        String artifactId = ga.substring(colon + 1);</span>
-<span class="pc bpc" id="L1104" title="1 of 2 branches missed.">        if (ownKeys.contains(artifactId)) {</span>
-<span class="fc" id="L1105">            return true;</span>
+<span class="fc" id="L1131">        String artifactId = ga.substring(colon + 1);</span>
+<span class="pc bpc" id="L1132" title="1 of 2 branches missed.">        if (ownKeys.contains(artifactId)) {</span>
+<span class="fc" id="L1133">            return true;</span>
         }
-<span class="nc bnc" id="L1107" title="All 2 branches missed.">        for (String key : released) {</span>
-<span class="nc" id="L1108">            int c = key.lastIndexOf(':');</span>
-<span class="nc bnc" id="L1109" title="All 4 branches missed.">            if (c &gt;= 0 &amp;&amp; key.substring(c + 1).equals(artifactId)) {</span>
-<span class="nc" id="L1110">                return true;</span>
+<span class="nc bnc" id="L1135" title="All 2 branches missed.">        for (String key : released) {</span>
+<span class="nc" id="L1136">            int c = key.lastIndexOf(':');</span>
+<span class="nc bnc" id="L1137" title="All 4 branches missed.">            if (c &gt;= 0 &amp;&amp; key.substring(c + 1).equals(artifactId)) {</span>
+<span class="nc" id="L1138">                return true;</span>
             }
-<span class="nc" id="L1112">        }</span>
-<span class="nc" id="L1113">        return false;</span>
+<span class="nc" id="L1140">        }</span>
+<span class="nc" id="L1141">        return false;</span>
     }
 
     /**
@@ -1134,16 +1162,16 @@ import java.util.Set;
     private static boolean resolvedByReleaseMission(
             PreflightContext ctx, String owner,
             SnapshotScanner.Violation violation) {
-<span class="pc bpc" id="L1137" title="1 of 4 branches missed.">        if (ctx.releaseSet() == null || ctx.graph() == null) {</span>
-<span class="fc" id="L1138">            return false;</span>
+<span class="pc bpc" id="L1165" title="1 of 4 branches missed.">        if (ctx.releaseSet() == null || ctx.graph() == null) {</span>
+<span class="fc" id="L1166">            return false;</span>
         }
-<span class="fc" id="L1140">        String location = violation.location();</span>
-<span class="fc" id="L1141">        int slash = location.lastIndexOf('/');</span>
-<span class="pc bpc" id="L1142" title="1 of 2 branches missed.">        if (slash &lt; 0</span>
-<span class="pc bpc" id="L1143" title="1 of 2 branches missed.">                || !location.substring(0, slash).endsWith(&quot;properties&quot;)) {</span>
-<span class="nc" id="L1144">            return false;</span>
+<span class="fc" id="L1168">        String location = violation.location();</span>
+<span class="fc" id="L1169">        int slash = location.lastIndexOf('/');</span>
+<span class="pc bpc" id="L1170" title="1 of 2 branches missed.">        if (slash &lt; 0</span>
+<span class="pc bpc" id="L1171" title="1 of 2 branches missed.">                || !location.substring(0, slash).endsWith(&quot;properties&quot;)) {</span>
+<span class="nc" id="L1172">            return false;</span>
         }
-<span class="fc" id="L1146">        String property = location.substring(slash + 1);</span>
+<span class="fc" id="L1174">        String property = location.substring(slash + 1);</span>
 
         // The mission's own release plan is the authority: any property
         // it rewrites is de-qualified before the reactor builds, so it
@@ -1152,40 +1180,40 @@ import java.util.Set;
         // it exempts strictly less than the plan resolves — which is
         // how six already-planned properties blocked the komet mission
         // (ike-issues#1004).
-<span class="pc bpc" id="L1155" title="1 of 2 branches missed.">        if (ctx.missionResolvedProperties() != null</span>
-<span class="fc" id="L1156">                &amp;&amp; ctx.missionResolvedProperties()</span>
-<span class="pc bpc" id="L1157" title="1 of 2 branches missed.">                        .contains(owner + &quot;::&quot; + property)) {</span>
-<span class="nc" id="L1158">            return true;</span>
+<span class="pc bpc" id="L1183" title="1 of 2 branches missed.">        if (ctx.missionResolvedProperties() != null</span>
+<span class="fc" id="L1184">                &amp;&amp; ctx.missionResolvedProperties()</span>
+<span class="pc bpc" id="L1185" title="1 of 2 branches missed.">                        .contains(owner + &quot;::&quot; + property)) {</span>
+<span class="nc" id="L1186">            return true;</span>
         }
 
-<span class="fc" id="L1161">        Subproject ownerEntry =</span>
-<span class="fc" id="L1162">                ctx.graph().manifest().subprojects().get(owner);</span>
-<span class="pc bpc" id="L1163" title="2 of 4 branches missed.">        if (ownerEntry == null || ownerEntry.dependsOn() == null) {</span>
-<span class="nc" id="L1164">            return false;</span>
+<span class="fc" id="L1189">        Subproject ownerEntry =</span>
+<span class="fc" id="L1190">                ctx.graph().manifest().subprojects().get(owner);</span>
+<span class="pc bpc" id="L1191" title="2 of 4 branches missed.">        if (ownerEntry == null || ownerEntry.dependsOn() == null) {</span>
+<span class="nc" id="L1192">            return false;</span>
         }
-<span class="fc bfc" id="L1166" title="All 2 branches covered.">        for (Dependency dep : ownerEntry.dependsOn()) {</span>
-<span class="fc bfc" id="L1167" title="All 2 branches covered.">            if (property.equals(dep.versionProperty())</span>
-<span class="fc bfc" id="L1168" title="All 2 branches covered.">                    &amp;&amp; ctx.releaseSet().contains(dep.subproject())) {</span>
-<span class="fc" id="L1169">                return true;</span>
+<span class="fc bfc" id="L1194" title="All 2 branches covered.">        for (Dependency dep : ownerEntry.dependsOn()) {</span>
+<span class="fc bfc" id="L1195" title="All 2 branches covered.">            if (property.equals(dep.versionProperty())</span>
+<span class="fc bfc" id="L1196" title="All 2 branches covered.">                    &amp;&amp; ctx.releaseSet().contains(dep.subproject())) {</span>
+<span class="fc" id="L1197">                return true;</span>
             }
-<span class="fc" id="L1171">        }</span>
-<span class="fc" id="L1172">        return false;</span>
+<span class="fc" id="L1199">        }</span>
+<span class="fc" id="L1200">        return false;</span>
     }
 
     private static void addArtifactIdIfPresent(File pom,
                                                java.util.Set&lt;String&gt; accum) {
-<span class="fc bfc" id="L1177" title="All 2 branches covered.">        if (!pom.isFile()) return;</span>
+<span class="fc bfc" id="L1205" title="All 2 branches covered.">        if (!pom.isFile()) return;</span>
         try {
-<span class="fc" id="L1179">            String content = Files.readString(pom.toPath(),</span>
+<span class="fc" id="L1207">            String content = Files.readString(pom.toPath(),</span>
                     StandardCharsets.UTF_8);
-<span class="fc" id="L1181">            String artifactId = extractTopLevelArtifactId(content);</span>
-<span class="pc bpc" id="L1182" title="2 of 4 branches missed.">            if (artifactId != null &amp;&amp; !artifactId.isBlank()) {</span>
-<span class="fc" id="L1183">                accum.add(artifactId);</span>
+<span class="fc" id="L1209">            String artifactId = extractTopLevelArtifactId(content);</span>
+<span class="pc bpc" id="L1210" title="2 of 4 branches missed.">            if (artifactId != null &amp;&amp; !artifactId.isBlank()) {</span>
+<span class="fc" id="L1211">                accum.add(artifactId);</span>
             }
-<span class="nc" id="L1185">        } catch (IOException ignore) {</span>
+<span class="nc" id="L1213">        } catch (IOException ignore) {</span>
             // best-effort
-<span class="fc" id="L1187">        }</span>
-<span class="fc" id="L1188">    }</span>
+<span class="fc" id="L1215">        }</span>
+<span class="fc" id="L1216">    }</span>
 
     /**
      * Extract the top-level {@code &lt;artifactId&gt;} from POM XML — the
@@ -1197,23 +1225,23 @@ import java.util.Set;
      * @return the top-level artifactId, or {@code null} if not found
      */
     static String extractTopLevelArtifactId(String pomContent) {
-<span class="fc bfc" id="L1200" title="All 2 branches covered.">        if (pomContent == null) return null;</span>
+<span class="fc bfc" id="L1228" title="All 2 branches covered.">        if (pomContent == null) return null;</span>
         // Skip any leading &lt;parent&gt;...&lt;/parent&gt; block so we don't return
         // the parent's artifactId.
-<span class="fc" id="L1203">        int searchFrom = 0;</span>
-<span class="fc" id="L1204">        int parentOpen = pomContent.indexOf(&quot;&lt;parent&gt;&quot;);</span>
-<span class="fc bfc" id="L1205" title="All 2 branches covered.">        if (parentOpen &gt;= 0) {</span>
-<span class="fc" id="L1206">            int parentClose = pomContent.indexOf(&quot;&lt;/parent&gt;&quot;, parentOpen);</span>
-<span class="pc bpc" id="L1207" title="1 of 2 branches missed.">            if (parentClose &gt; parentOpen) {</span>
-<span class="fc" id="L1208">                searchFrom = parentClose + &quot;&lt;/parent&gt;&quot;.length();</span>
+<span class="fc" id="L1231">        int searchFrom = 0;</span>
+<span class="fc" id="L1232">        int parentOpen = pomContent.indexOf(&quot;&lt;parent&gt;&quot;);</span>
+<span class="fc bfc" id="L1233" title="All 2 branches covered.">        if (parentOpen &gt;= 0) {</span>
+<span class="fc" id="L1234">            int parentClose = pomContent.indexOf(&quot;&lt;/parent&gt;&quot;, parentOpen);</span>
+<span class="pc bpc" id="L1235" title="1 of 2 branches missed.">            if (parentClose &gt; parentOpen) {</span>
+<span class="fc" id="L1236">                searchFrom = parentClose + &quot;&lt;/parent&gt;&quot;.length();</span>
             }
         }
-<span class="fc" id="L1211">        int open = pomContent.indexOf(&quot;&lt;artifactId&gt;&quot;, searchFrom);</span>
-<span class="fc bfc" id="L1212" title="All 2 branches covered.">        if (open &lt; 0) return null;</span>
-<span class="fc" id="L1213">        int valueStart = open + &quot;&lt;artifactId&gt;&quot;.length();</span>
-<span class="fc" id="L1214">        int close = pomContent.indexOf(&quot;&lt;/artifactId&gt;&quot;, valueStart);</span>
-<span class="pc bpc" id="L1215" title="1 of 2 branches missed.">        if (close &lt; 0) return null;</span>
-<span class="fc" id="L1216">        return pomContent.substring(valueStart, close).trim();</span>
+<span class="fc" id="L1239">        int open = pomContent.indexOf(&quot;&lt;artifactId&gt;&quot;, searchFrom);</span>
+<span class="fc bfc" id="L1240" title="All 2 branches covered.">        if (open &lt; 0) return null;</span>
+<span class="fc" id="L1241">        int valueStart = open + &quot;&lt;artifactId&gt;&quot;.length();</span>
+<span class="fc" id="L1242">        int close = pomContent.indexOf(&quot;&lt;/artifactId&gt;&quot;, valueStart);</span>
+<span class="pc bpc" id="L1243" title="1 of 2 branches missed.">        if (close &lt; 0) return null;</span>
+<span class="fc" id="L1244">        return pomContent.substring(valueStart, close).trim();</span>
     }
 
     /**
@@ -1236,19 +1264,19 @@ import java.util.Set;
      */
     static void scanPomForScpexeSiteUrl(File pom, String displayName,
                                          List&lt;String&gt; accum) {
-<span class="fc bfc" id="L1239" title="All 2 branches covered.">        if (!pom.isFile()) return;</span>
+<span class="fc bfc" id="L1267" title="All 2 branches covered.">        if (!pom.isFile()) return;</span>
         String content;
         try {
-<span class="fc" id="L1242">            content = Files.readString(pom.toPath(),</span>
+<span class="fc" id="L1270">            content = Files.readString(pom.toPath(),</span>
                     StandardCharsets.UTF_8);
-<span class="nc" id="L1244">        } catch (IOException e) {</span>
-<span class="nc" id="L1245">            return; // best-effort</span>
-<span class="fc" id="L1246">        }</span>
-<span class="pc bpc" id="L1247" title="1 of 2 branches missed.">        if (containsScpexeSiteUrl(content)) {</span>
-<span class="nc" id="L1248">            accum.add(displayName + &quot; (pom.xml has scpexe:// &quot;</span>
+<span class="nc" id="L1272">        } catch (IOException e) {</span>
+<span class="nc" id="L1273">            return; // best-effort</span>
+<span class="fc" id="L1274">        }</span>
+<span class="pc bpc" id="L1275" title="1 of 2 branches missed.">        if (containsScpexeSiteUrl(content)) {</span>
+<span class="nc" id="L1276">            accum.add(displayName + &quot; (pom.xml has scpexe:// &quot;</span>
                     + &quot;&lt;site&gt;&lt;url&gt;)&quot;);
         }
-<span class="fc" id="L1251">    }</span>
+<span class="fc" id="L1279">    }</span>
 
     /**
      * Pure-string test for an {@code scpexe://} URL inside a POM's
@@ -1259,19 +1287,19 @@ import java.util.Set;
      * @return {@code true} when a scpexe:// site URL is present
      */
     static boolean containsScpexeSiteUrl(String pomContent) {
-<span class="fc bfc" id="L1262" title="All 2 branches covered.">        if (pomContent == null) return false;</span>
-<span class="fc" id="L1263">        int dmOpen = pomContent.indexOf(&quot;&lt;distributionManagement&gt;&quot;);</span>
-<span class="fc bfc" id="L1264" title="All 2 branches covered.">        if (dmOpen &lt; 0) return false;</span>
-<span class="fc" id="L1265">        int dmClose = pomContent.indexOf(&quot;&lt;/distributionManagement&gt;&quot;,</span>
+<span class="fc bfc" id="L1290" title="All 2 branches covered.">        if (pomContent == null) return false;</span>
+<span class="fc" id="L1291">        int dmOpen = pomContent.indexOf(&quot;&lt;distributionManagement&gt;&quot;);</span>
+<span class="fc bfc" id="L1292" title="All 2 branches covered.">        if (dmOpen &lt; 0) return false;</span>
+<span class="fc" id="L1293">        int dmClose = pomContent.indexOf(&quot;&lt;/distributionManagement&gt;&quot;,</span>
                 dmOpen);
-<span class="pc bpc" id="L1267" title="1 of 2 branches missed.">        if (dmClose &lt; dmOpen) return false;</span>
-<span class="fc" id="L1268">        String block = pomContent.substring(dmOpen, dmClose);</span>
-<span class="fc" id="L1269">        int siteOpen = block.indexOf(&quot;&lt;site&gt;&quot;);</span>
-<span class="pc bpc" id="L1270" title="1 of 2 branches missed.">        if (siteOpen &lt; 0) return false;</span>
-<span class="fc" id="L1271">        int siteClose = block.indexOf(&quot;&lt;/site&gt;&quot;, siteOpen);</span>
-<span class="pc bpc" id="L1272" title="1 of 2 branches missed.">        if (siteClose &lt; siteOpen) return false;</span>
-<span class="fc" id="L1273">        String siteBlock = block.substring(siteOpen, siteClose);</span>
-<span class="fc" id="L1274">        return siteBlock.contains(&quot;scpexe://&quot;);</span>
+<span class="pc bpc" id="L1295" title="1 of 2 branches missed.">        if (dmClose &lt; dmOpen) return false;</span>
+<span class="fc" id="L1296">        String block = pomContent.substring(dmOpen, dmClose);</span>
+<span class="fc" id="L1297">        int siteOpen = block.indexOf(&quot;&lt;site&gt;&quot;);</span>
+<span class="pc bpc" id="L1298" title="1 of 2 branches missed.">        if (siteOpen &lt; 0) return false;</span>
+<span class="fc" id="L1299">        int siteClose = block.indexOf(&quot;&lt;/site&gt;&quot;, siteOpen);</span>
+<span class="pc bpc" id="L1300" title="1 of 2 branches missed.">        if (siteClose &lt; siteOpen) return false;</span>
+<span class="fc" id="L1301">        String siteBlock = block.substring(siteOpen, siteClose);</span>
+<span class="fc" id="L1302">        return siteBlock.contains(&quot;scpexe://&quot;);</span>
     }
 
     /**
@@ -1293,15 +1321,15 @@ import java.util.Set;
     static void detectGhPagesLeakDirs(File projectDir,
                                        List&lt;String&gt; artifactIds,
                                        List&lt;Path&gt; accum) {
-<span class="pc bpc" id="L1296" title="1 of 4 branches missed.">        if (projectDir == null || !projectDir.isDirectory()) return;</span>
-<span class="fc" id="L1297">        Path base = projectDir.toPath();</span>
-<span class="fc bfc" id="L1298" title="All 2 branches covered.">        for (String id : artifactIds) {</span>
-<span class="fc" id="L1299">            Path probe = base.resolve(id).resolve(id);</span>
-<span class="fc bfc" id="L1300" title="All 2 branches covered.">            if (Files.isRegularFile(probe.resolve(&quot;index.html&quot;))) {</span>
-<span class="fc" id="L1301">                accum.add(probe);</span>
+<span class="pc bpc" id="L1324" title="1 of 4 branches missed.">        if (projectDir == null || !projectDir.isDirectory()) return;</span>
+<span class="fc" id="L1325">        Path base = projectDir.toPath();</span>
+<span class="fc bfc" id="L1326" title="All 2 branches covered.">        for (String id : artifactIds) {</span>
+<span class="fc" id="L1327">            Path probe = base.resolve(id).resolve(id);</span>
+<span class="fc bfc" id="L1328" title="All 2 branches covered.">            if (Files.isRegularFile(probe.resolve(&quot;index.html&quot;))) {</span>
+<span class="fc" id="L1329">                accum.add(probe);</span>
             }
-<span class="fc" id="L1303">        }</span>
-<span class="fc" id="L1304">    }</span>
+<span class="fc" id="L1331">        }</span>
+<span class="fc" id="L1332">    }</span>
 
     /**
      * If {@code dir/.mvn/jvm.config} exists and contains any line whose
@@ -1321,29 +1349,29 @@ import java.util.Set;
      */
     static void collectJvmConfigViolations(File dir, String displayName,
                                            List&lt;String&gt; accum) {
-<span class="fc" id="L1324">        Path config = dir.toPath().resolve(&quot;.mvn&quot;).resolve(&quot;jvm.config&quot;);</span>
-<span class="fc bfc" id="L1325" title="All 2 branches covered.">        if (!Files.isRegularFile(config)) return;</span>
+<span class="fc" id="L1352">        Path config = dir.toPath().resolve(&quot;.mvn&quot;).resolve(&quot;jvm.config&quot;);</span>
+<span class="fc bfc" id="L1353" title="All 2 branches covered.">        if (!Files.isRegularFile(config)) return;</span>
         try {
-<span class="fc" id="L1327">            List&lt;String&gt; lines = Files.readAllLines(config, StandardCharsets.UTF_8);</span>
-<span class="fc bfc" id="L1328" title="All 2 branches covered.">            for (int i = 0; i &lt; lines.size(); i++) {</span>
-<span class="fc" id="L1329">                String line = lines.get(i);</span>
-<span class="fc" id="L1330">                String trimmed = line.stripLeading();</span>
-<span class="fc bfc" id="L1331" title="All 2 branches covered.">                if (trimmed.startsWith(&quot;#&quot;)) {</span>
-<span class="fc" id="L1332">                    accum.add(displayName + &quot;/.mvn/jvm.config:&quot;</span>
+<span class="fc" id="L1355">            List&lt;String&gt; lines = Files.readAllLines(config, StandardCharsets.UTF_8);</span>
+<span class="fc bfc" id="L1356" title="All 2 branches covered.">            for (int i = 0; i &lt; lines.size(); i++) {</span>
+<span class="fc" id="L1357">                String line = lines.get(i);</span>
+<span class="fc" id="L1358">                String trimmed = line.stripLeading();</span>
+<span class="fc bfc" id="L1359" title="All 2 branches covered.">                if (trimmed.startsWith(&quot;#&quot;)) {</span>
+<span class="fc" id="L1360">                    accum.add(displayName + &quot;/.mvn/jvm.config:&quot;</span>
                             + (i + 1) + &quot;: &quot; + line);
                 }
             }
-<span class="nc" id="L1336">        } catch (IOException e) {</span>
+<span class="nc" id="L1364">        } catch (IOException e) {</span>
             // Best-effort — preflight does not fail on read errors.
-<span class="fc" id="L1338">        }</span>
-<span class="fc" id="L1339">    }</span>
+<span class="fc" id="L1366">        }</span>
+<span class="fc" id="L1367">    }</span>
 
     /**
      * IKE-foundation property names that
      * {@link #NO_FOUNDATION_PROPERTY_SHADOWING} flags as illegal local
      * overrides.
      */
-<span class="fc" id="L1346">    static final List&lt;String&gt; FOUNDATION_PROPERTY_NAMES = List.of(</span>
+<span class="fc" id="L1374">    static final List&lt;String&gt; FOUNDATION_PROPERTY_NAMES = List.of(</span>
             &quot;ike-tooling.version&quot;,
             &quot;ike-docs.version&quot;,
             &quot;ike-platform.version&quot;);
@@ -1359,8 +1387,8 @@ import java.util.Set;
      * @return {@code true} when at least one block is present
      */
     static boolean hasDistributionManagementOrParent(String pomContent) {
-<span class="fc bfc" id="L1362" title="All 2 branches covered.">        if (pomContent == null) return false;</span>
-<span class="fc" id="L1363">        return DISTRIBUTION_MGMT_OR_PARENT.matcher(pomContent).find();</span>
+<span class="fc bfc" id="L1390" title="All 2 branches covered.">        if (pomContent == null) return false;</span>
+<span class="fc" id="L1391">        return DISTRIBUTION_MGMT_OR_PARENT.matcher(pomContent).find();</span>
     }
 
     /**
@@ -1374,34 +1402,34 @@ import java.util.Set;
      *         project's top-level {@code &lt;properties&gt;}
      */
     static boolean shadowsProperty(String pomContent, String propertyName) {
-<span class="pc bpc" id="L1377" title="2 of 4 branches missed.">        if (pomContent == null || propertyName == null) return false;</span>
+<span class="pc bpc" id="L1405" title="2 of 4 branches missed.">        if (pomContent == null || propertyName == null) return false;</span>
         // Scope to &lt;properties&gt;...&lt;/properties&gt; at top level — a
         // &lt;properties&gt; nested inside a plugin &lt;configuration&gt; isn't
         // a shadowing site.
-<span class="fc" id="L1381">        java.util.regex.Matcher matcher = TOP_LEVEL_PROPERTIES_BLOCK.matcher(pomContent);</span>
-<span class="fc bfc" id="L1382" title="All 2 branches covered.">        while (matcher.find()) {</span>
+<span class="fc" id="L1409">        java.util.regex.Matcher matcher = TOP_LEVEL_PROPERTIES_BLOCK.matcher(pomContent);</span>
+<span class="fc bfc" id="L1410" title="All 2 branches covered.">        while (matcher.find()) {</span>
             // Comments are prose, not declarations. A POM that renames
             // a shadowing property and explains why — naming the
             // property it no longer declares — must not read as still
             // declaring it (ike-issues#1004).
-<span class="fc" id="L1387">            String block = XML_COMMENT.matcher(matcher.group(1))</span>
-<span class="fc" id="L1388">                    .replaceAll(&quot;&quot;);</span>
-<span class="fc" id="L1389">            if (java.util.regex.Pattern</span>
-<span class="fc" id="L1390">                    .compile(&quot;&lt;&quot; + java.util.regex.Pattern.quote(propertyName)</span>
+<span class="fc" id="L1415">            String block = XML_COMMENT.matcher(matcher.group(1))</span>
+<span class="fc" id="L1416">                    .replaceAll(&quot;&quot;);</span>
+<span class="fc" id="L1417">            if (java.util.regex.Pattern</span>
+<span class="fc" id="L1418">                    .compile(&quot;&lt;&quot; + java.util.regex.Pattern.quote(propertyName)</span>
                             + &quot;\\b&quot;)
-<span class="fc bfc" id="L1392" title="All 2 branches covered.">                    .matcher(block).find()) {</span>
-<span class="fc" id="L1393">                return true;</span>
+<span class="fc bfc" id="L1420" title="All 2 branches covered.">                    .matcher(block).find()) {</span>
+<span class="fc" id="L1421">                return true;</span>
             }
-<span class="fc" id="L1395">        }</span>
-<span class="fc" id="L1396">        return false;</span>
+<span class="fc" id="L1423">        }</span>
+<span class="fc" id="L1424">        return false;</span>
     }
 
     /** An XML comment, including its delimiters, across lines. */
-<span class="fc" id="L1400">    private static final java.util.regex.Pattern XML_COMMENT =</span>
-<span class="fc" id="L1401">            java.util.regex.Pattern.compile(&quot;(?s)&lt;!--.*?--&gt;&quot;);</span>
+<span class="fc" id="L1428">    private static final java.util.regex.Pattern XML_COMMENT =</span>
+<span class="fc" id="L1429">            java.util.regex.Pattern.compile(&quot;(?s)&lt;!--.*?--&gt;&quot;);</span>
 
-<span class="fc" id="L1403">    private static final java.util.regex.Pattern DISTRIBUTION_MGMT_OR_PARENT =</span>
-<span class="fc" id="L1404">            java.util.regex.Pattern.compile(</span>
+<span class="fc" id="L1431">    private static final java.util.regex.Pattern DISTRIBUTION_MGMT_OR_PARENT =</span>
+<span class="fc" id="L1432">            java.util.regex.Pattern.compile(</span>
                     &quot;(?s)&lt;distributionManagement\\b|&lt;parent\\b&quot;);
 
     /**
@@ -1412,17 +1440,17 @@ import java.util.Set;
      * @return {@code &quot;groupId:artifactId&quot;} or {@code null}
      */
     static String extractParentGa(String pomContent) {
-<span class="pc bpc" id="L1415" title="1 of 2 branches missed.">        if (pomContent == null) return null;</span>
-<span class="fc" id="L1416">        java.util.regex.Matcher parentMatcher = java.util.regex.Pattern.compile(</span>
-<span class="fc" id="L1417">                &quot;(?s)&lt;parent\\b[^&gt;]*&gt;(.*?)&lt;/parent&gt;&quot;).matcher(pomContent);</span>
-<span class="fc bfc" id="L1418" title="All 2 branches covered.">        if (!parentMatcher.find()) return null;</span>
-<span class="fc" id="L1419">        String block = parentMatcher.group(1);</span>
-<span class="fc" id="L1420">        java.util.regex.Matcher gMatch = java.util.regex.Pattern.compile(</span>
-<span class="fc" id="L1421">                &quot;&lt;groupId&gt;\\s*([^&lt;]+?)\\s*&lt;/groupId&gt;&quot;).matcher(block);</span>
-<span class="fc" id="L1422">        java.util.regex.Matcher aMatch = java.util.regex.Pattern.compile(</span>
-<span class="fc" id="L1423">                &quot;&lt;artifactId&gt;\\s*([^&lt;]+?)\\s*&lt;/artifactId&gt;&quot;).matcher(block);</span>
-<span class="pc bpc" id="L1424" title="2 of 4 branches missed.">        if (!gMatch.find() || !aMatch.find()) return null;</span>
-<span class="fc" id="L1425">        return gMatch.group(1).trim() + &quot;:&quot; + aMatch.group(1).trim();</span>
+<span class="pc bpc" id="L1443" title="1 of 2 branches missed.">        if (pomContent == null) return null;</span>
+<span class="fc" id="L1444">        java.util.regex.Matcher parentMatcher = java.util.regex.Pattern.compile(</span>
+<span class="fc" id="L1445">                &quot;(?s)&lt;parent\\b[^&gt;]*&gt;(.*?)&lt;/parent&gt;&quot;).matcher(pomContent);</span>
+<span class="fc bfc" id="L1446" title="All 2 branches covered.">        if (!parentMatcher.find()) return null;</span>
+<span class="fc" id="L1447">        String block = parentMatcher.group(1);</span>
+<span class="fc" id="L1448">        java.util.regex.Matcher gMatch = java.util.regex.Pattern.compile(</span>
+<span class="fc" id="L1449">                &quot;&lt;groupId&gt;\\s*([^&lt;]+?)\\s*&lt;/groupId&gt;&quot;).matcher(block);</span>
+<span class="fc" id="L1450">        java.util.regex.Matcher aMatch = java.util.regex.Pattern.compile(</span>
+<span class="fc" id="L1451">                &quot;&lt;artifactId&gt;\\s*([^&lt;]+?)\\s*&lt;/artifactId&gt;&quot;).matcher(block);</span>
+<span class="pc bpc" id="L1452" title="2 of 4 branches missed.">        if (!gMatch.find() || !aMatch.find()) return null;</span>
+<span class="fc" id="L1453">        return gMatch.group(1).trim() + &quot;:&quot; + aMatch.group(1).trim();</span>
     }
 
     /**
@@ -1434,15 +1462,15 @@ import java.util.Set;
      * @return the version string or {@code null}
      */
     static String extractParentVersion(String pomContent) {
-<span class="pc bpc" id="L1437" title="1 of 2 branches missed.">        if (pomContent == null) return null;</span>
-<span class="fc" id="L1438">        java.util.regex.Matcher parentMatcher = java.util.regex.Pattern.compile(</span>
-<span class="fc" id="L1439">                &quot;(?s)&lt;parent\\b[^&gt;]*&gt;(.*?)&lt;/parent&gt;&quot;).matcher(pomContent);</span>
-<span class="fc bfc" id="L1440" title="All 2 branches covered.">        if (!parentMatcher.find()) return null;</span>
-<span class="fc" id="L1441">        String block = parentMatcher.group(1);</span>
-<span class="fc" id="L1442">        java.util.regex.Matcher vMatch = java.util.regex.Pattern.compile(</span>
-<span class="fc" id="L1443">                &quot;&lt;version&gt;\\s*([^&lt;]+?)\\s*&lt;/version&gt;&quot;).matcher(block);</span>
-<span class="fc bfc" id="L1444" title="All 2 branches covered.">        if (!vMatch.find()) return null;</span>
-<span class="fc" id="L1445">        return vMatch.group(1).trim();</span>
+<span class="pc bpc" id="L1465" title="1 of 2 branches missed.">        if (pomContent == null) return null;</span>
+<span class="fc" id="L1466">        java.util.regex.Matcher parentMatcher = java.util.regex.Pattern.compile(</span>
+<span class="fc" id="L1467">                &quot;(?s)&lt;parent\\b[^&gt;]*&gt;(.*?)&lt;/parent&gt;&quot;).matcher(pomContent);</span>
+<span class="fc bfc" id="L1468" title="All 2 branches covered.">        if (!parentMatcher.find()) return null;</span>
+<span class="fc" id="L1469">        String block = parentMatcher.group(1);</span>
+<span class="fc" id="L1470">        java.util.regex.Matcher vMatch = java.util.regex.Pattern.compile(</span>
+<span class="fc" id="L1471">                &quot;&lt;version&gt;\\s*([^&lt;]+?)\\s*&lt;/version&gt;&quot;).matcher(block);</span>
+<span class="fc bfc" id="L1472" title="All 2 branches covered.">        if (!vMatch.find()) return null;</span>
+<span class="fc" id="L1473">        return vMatch.group(1).trim();</span>
     }
 
     /**
@@ -1452,8 +1480,8 @@ import java.util.Set;
      * nested {@code &lt;properties&gt;} inside plugin {@code &lt;configuration&gt;}
      * blocks. Best-effort — handles the common shape of IKE POMs.
      */
-<span class="fc" id="L1455">    private static final java.util.regex.Pattern TOP_LEVEL_PROPERTIES_BLOCK =</span>
-<span class="fc" id="L1456">            java.util.regex.Pattern.compile(</span>
+<span class="fc" id="L1483">    private static final java.util.regex.Pattern TOP_LEVEL_PROPERTIES_BLOCK =</span>
+<span class="fc" id="L1484">            java.util.regex.Pattern.compile(</span>
                     &quot;(?s)&lt;properties&gt;\\s*(.*?)\\s*&lt;/properties&gt;&quot;);
 }
 </pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.15.202606040825</span></div></body></html>

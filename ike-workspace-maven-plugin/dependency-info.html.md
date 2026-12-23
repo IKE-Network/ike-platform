@@ -1,6 +1,6 @@
 ---
-date_published: 2026-12-13
-date_modified: 2026-12-13
+date_published: 2026-12-22
+date_modified: 2026-12-22
 canonical_url: https://ike.network/ike-platform/ike-workspace-maven-plugin/dependency-info.html
 ---
 
@@ -12,6 +12,6 @@ canonical_url: https://ike.network/ike-platform/ike-workspace-maven-plugin/depen
 <plugin>
   <groupId>network.ike.platform</groupId>
   <artifactId>ike-workspace-maven-plugin</artifactId>
-  <version>245</version>
+  <version>246</version>
 </plugin>
 ```

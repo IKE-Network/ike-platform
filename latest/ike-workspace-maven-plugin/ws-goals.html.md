@@ -1,6 +1,6 @@
 ---
-date_published: 2026-12-13
-date_modified: 2026-12-13
+date_published: 2026-12-22
+date_modified: 2026-12-22
 canonical_url: https://ike.network/ike-platform/ike-workspace-maven-plugin/ws-goals.html
 ---
 
@@ -513,6 +513,18 @@ A working set tags its members the way those members already tag themselves, in 
 ```
 
 Detection reads a repository’s real release history through this style, so a member whose upstream already released at `1.127.1` enters the cycle as "one release behind", not "never released". Tags that merely resemble releases — dated tags, hand-cut development tags, checkpoint tags — are excluded by pattern, not by glob alone.
+
+#### [#snapshot-test-data](#snapshot-test-data)SNAPSHOT test data
+
+A release refuses any SNAPSHOT version property that the cycle does not itself resolve, in every module’s POM. A knowledge base that the tests load can be the exception: it may be built with the members being released, so it cannot release before them. The workspace root POM names such properties, separated by commas:
+
+```
+<properties>
+    <ike.release.testDataProperties>my-kb.version</ike.release.testDataProperties>
+</properties>
+```
+
+The declaration holds only while every use of the property is the version of a `test`-scoped dependency, or a `maven-dependency-plugin` execution bound to `generate-test-resources` or `process-test-resources`. Any other use keeps the release refused, and the message names it. Remove a property from the list once its knowledge base has a release.
 
 ```
 mvn ws:release-publish                       # cycle label defaults to <root>-<version>

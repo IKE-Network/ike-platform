@@ -1,6 +1,6 @@
 ---
-date_published: 2026-12-13
-date_modified: 2026-12-13
+date_published: 2026-12-22
+date_modified: 2026-12-22
 canonical_url: https://ike.network/ike-platform/distribution-management.html
 ---
 

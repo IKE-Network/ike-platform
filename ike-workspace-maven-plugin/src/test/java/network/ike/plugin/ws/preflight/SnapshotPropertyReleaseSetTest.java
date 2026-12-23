@@ -118,6 +118,107 @@ class SnapshotPropertyReleaseSetTest {
         assertThat(failure).isEmpty();
     }
 
+    // ── Declared test data (ike-issues#1280) ─────────────────────────
+
+    private static final String TEST_DEPENDENCY = """
+            <dependencies><dependency>
+                <groupId>g</groupId><artifactId>kb-bindings</artifactId>
+                <version>${kb.version}</version><scope>test</scope>
+            </dependency></dependencies>
+            """;
+
+    @Test
+    void declared_test_data_used_only_by_tests_is_exempt() throws Exception {
+        declareTestData("other.version, kb.version");
+        writeKbMember(TEST_DEPENDENCY + copy("maven-dependency-plugin", "process-test-resources"));
+        assertThat(check()).isEmpty();
+    }
+
+    @Test
+    void undeclared_test_data_fails_and_the_message_names_the_declaration() throws Exception {
+        writeKbMember(TEST_DEPENDENCY);
+        assertThat(check()).hasValueSatisfying(m -> assertThat(m)
+                .contains("kb.version", "ike.release.testDataProperties")
+                .doesNotContain("also used elsewhere"));
+    }
+
+    @Test
+    void declared_test_data_with_a_compile_use_fails_and_names_the_use() throws Exception {
+        declareTestData("kb.version");
+        writeKbMember(TEST_DEPENDENCY.replace("<scope>test</scope>", ""));
+        assertThat(check()).hasValueSatisfying(m -> assertThat(m)
+                .contains("also used elsewhere", "dependencies/dependency/version [kb-bindings]"));
+    }
+
+    @Test
+    void declared_test_data_managed_or_reached_through_another_property_fails() throws Exception {
+        declareTestData("kb.version");
+        writeKbMember("<dependencyManagement>" + TEST_DEPENDENCY + "</dependencyManagement>");
+        assertThat(check()).isPresent();
+        writePom("project-example", """
+                <properties><kb.version>1-SNAPSHOT</kb.version>
+                    <alias.version>${kb.version}</alias.version></properties>
+                """);
+        assertThat(check()).hasValueSatisfying(m -> assertThat(m)
+                .contains("properties/alias.version"));
+    }
+
+    @Test
+    void declared_test_data_copied_outside_the_test_resource_phases_fails() throws Exception {
+        declareTestData("kb.version");
+        writeKbMember(copy("maven-dependency-plugin", "prepare-package"));
+        assertThat(check()).isPresent();
+        writeKbMember(copy("some-other-plugin", "process-test-resources"));
+        assertThat(check()).isPresent();
+    }
+
+    @Test
+    void a_compile_use_in_a_module_defeats_the_declaration() throws Exception {
+        declareTestData("kb.version");
+        writeKbMember(TEST_DEPENDENCY);
+        writePom("project-example/module", TEST_DEPENDENCY.replace("test", "runtime"));
+        assertThat(check()).isPresent();
+    }
+
+    @Test
+    void a_snapshot_property_in_a_module_is_scanned() throws Exception {
+        writePom("project-example/module",
+                "<properties><hidden.version>3-SNAPSHOT</hidden.version></properties>");
+        assertThat(check()).hasValueSatisfying(m -> assertThat(m)
+                .contains("hidden.version"));
+        declareTestData("hidden.version");
+        assertThat(check()).isEmpty();
+    }
+
+    private Optional<String> check() {
+        return PreflightCondition.NO_SNAPSHOT_PROPERTIES
+                .check(ctx(Set.of("doc-example", "project-example")));
+    }
+
+    private void declareTestData(String names) throws Exception {
+        writePom(".", "<properties><ike.release.testDataProperties>" + names
+                + "</ike.release.testDataProperties></properties>");
+    }
+
+    private void writeKbMember(String body) throws Exception {
+        writePom("project-example",
+                "<properties><kb.version>1-SNAPSHOT</kb.version></properties>\n" + body);
+    }
+
+    private static String copy(String plugin, String phase) {
+        return """
+                <build><plugins><plugin>
+                    <artifactId>%s</artifactId>
+                    <executions><execution>
+                        <phase>%s</phase><goals><goal>copy</goal></goals>
+                        <configuration><artifactItems><artifactItem>
+                            <artifactId>kb</artifactId><version>${kb.version}</version>
+                        </artifactItem></artifactItems></configuration>
+                    </execution></executions>
+                </plugin></plugins></build>
+                """.formatted(plugin, phase);
+    }
+
     private PreflightContext ctx(Set<String> releaseSet) {
         return PreflightContext.of(tempDir.toFile(), graph,
                 List.of("doc-example", "project-example"), releaseSet);

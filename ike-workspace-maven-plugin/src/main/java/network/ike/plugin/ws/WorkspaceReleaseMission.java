@@ -210,21 +210,40 @@ final class WorkspaceReleaseMission {
      * left mid-mission (crash between version pass and post-bump).
      */
     private void guardNotInFlight() {
+        List<String> blockers = startBlockers();
+        if (!blockers.isEmpty()) {
+            throw new MojoException(String.join("\n", blockers));
+        }
+    }
+
+    /**
+     * What would refuse this mission at its start, for every releasing
+     * repository: a version that is not a SNAPSHOT, or a release tag that
+     * exists already. Reads only, so the draft reports the same findings
+     * the publish refuses on (IKE-Network/ike-issues#1280). Tags are the
+     * local repository's; one that exists only on the remote is not seen.
+     *
+     * @return one message per finding; empty when the mission can start
+     */
+    List<String> startBlockers() {
+        List<String> blockers = new ArrayList<>();
         for (ReleasingRepo m : allRepos()) {
             if (!m.preVersion().endsWith("-SNAPSHOT")) {
-                throw new MojoException("In-flight release mission detected: "
+                blockers.add("In-flight release mission detected: "
                         + m.name() + " is at " + m.preVersion()
                         + " (not a -SNAPSHOT). Recover the interrupted mission"
                         + " first — roll forward per IKE-RELEASE-RECOVERY.md"
                         + " — then re-run.");
             }
-            if (tagExists(m.dir(), tagStyle.tagFor(m.releaseVersion()))) {
-                throw new MojoException("Tag v" + m.releaseVersion()
+            String tag = tagStyle.tagFor(m.releaseVersion());
+            if (tagExists(m.dir(), tag)) {
+                blockers.add("Tag " + tag
                         + " already exists in " + m.name()
                         + " — its version was not bumped after the last"
                         + " release. Fix the version line, then re-run.");
             }
         }
+        return blockers;
     }
 
     /**

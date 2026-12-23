@@ -356,6 +356,16 @@ class WorkspaceReleaseMissionTest {
                 .hasMessageContaining("v1.0.0 already exists");
     }
 
+    @Test
+    void every_existing_release_tag_is_reported_without_starting() throws Exception {
+        assertThat(mission("c1").startBlockers()).isEmpty();
+        git(libA, "tag", "-a", "v1.0.0", "-m", "stale");
+        git(libB, "tag", "-a", "v2.0.0", "-m", "stale");
+        assertThat(mission("c1").startBlockers()).hasSize(2)
+                .anySatisfy(b -> assertThat(b).contains("Tag v1.0.0 already exists in lib-a"))
+                .anySatisfy(b -> assertThat(b).contains("Tag v2.0.0 already exists in lib-b"));
+    }
+
     // ── Fixture ──────────────────────────────────────────────────────
 
     private WorkspaceReleaseMission mission(String label) {

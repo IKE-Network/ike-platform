@@ -537,6 +537,10 @@ public class WsReleaseDraftMojo extends AbstractWorkspaceMojo {
                 for (String line : preview.describe(mvnLauncher)) {
                     getLog().info(line);
                 }
+                for (String blocker : preview.startBlockers()) {
+                    getLog().warn("  ⚠ " + WsGoal.RELEASE_PUBLISH.qualified()
+                            + " would refuse: " + blocker);
+                }
             } catch (Exception assembly) {
                 getLog().warn("  ⚠ Mission assembly would fail on publish: "
                         + assembly.getMessage());

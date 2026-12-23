@@ -111,8 +111,8 @@ public enum PreflightCondition {
     },
 
     /**
-     * No {@code <properties>} entry in any subproject root POM may hold a
-     * value ending in {@code -SNAPSHOT}. Maven 4's consumer POM flattener
+     * No {@code <properties>} entry in any subproject POM, root or module,
+     * may hold a value ending in {@code -SNAPSHOT}. Maven 4's consumer POM flattener
      * resolves properties and promotes {@code <pluginManagement>} into
      * {@code <plugins>} when writing the released artifact — a SNAPSHOT
      * property value would then be baked in as a literal and break
@@ -120,26 +120,48 @@ public enum PreflightCondition {
      * leaking into released {@code ike-parent-105.pom}). This check
      * forces the release operator to bump the property to a released
      * version before cutting the release.
+     *
+     * <p>Exempt: a property the current mission itself resolves, and a
+     * property the workspace root POM declares as test data in
+     * {@code ike.release.testDataProperties}, as long as the member uses it
+     * for nothing else (see {@link TestDataProperties}).
      */
-    NO_SNAPSHOT_PROPERTIES("No subproject root POM carries -SNAPSHOT property values") {
+    NO_SNAPSHOT_PROPERTIES("No subproject POM carries -SNAPSHOT property values") {
         @Override
         public Optional<String> check(PreflightContext ctx) {
             File root = ctx.workspaceRoot();
             List<SnapshotScanner.Violation> all = new ArrayList<>();
+            Set<String> testData = TestDataProperties.declared(root);
+            Set<String> misused = new java.util.LinkedHashSet<>();
 
             for (String name : ctx.subprojects()) {
-                File pom = new File(new File(root, name), "pom.xml");
-                if (!pom.isFile()) continue;
-                for (SnapshotScanner.Violation violation
-                        : SnapshotScanner.scanSourceProperties(pom)) {
+                File memberDir = new File(root, name);
+                if (!new File(memberDir, "pom.xml").isFile()) continue;
+                List<File> poms = memberPoms(memberDir);
+                for (SnapshotScanner.Violation violation : poms.stream()
+                        .flatMap(pom -> SnapshotScanner
+                                .scanSourceProperties(pom).stream())
+                        .toList()) {
                     // Release-set-aware exemption (ike-issues#981): a
                     // property tracking a member that releases in this
                     // mission is substituted with the member's released
                     // version by the loop's catch-up alignment before
                     // its consumer releases — it never leaks.
-                    if (!resolvedByReleaseMission(ctx, name, violation)) {
-                        all.add(violation);
+                    if (resolvedByReleaseMission(ctx, name, violation)) {
+                        continue;
                     }
+                    String property = violation.location().substring(
+                            violation.location().lastIndexOf('/') + 1);
+                    if (testData.contains(property)) {
+                        List<String> others = TestDataProperties
+                                .otherUses(poms, property);
+                        if (others.isEmpty()) continue;
+                        for (String use : others) {
+                            misused.add("    • " + name + ": " + property
+                                    + " at " + use);
+                        }
+                    }
+                    all.add(violation);
                 }
             }
 
@@ -151,7 +173,13 @@ public enum PreflightCondition {
                     "  These values are substituted by Maven 4's consumer POM\n"
                     + "  flattener and baked into released artifacts. Bump each\n"
                     + "  property to a released (non-SNAPSHOT) version before\n"
-                    + "  re-running the release."));
+                    + "  re-running the release. A property that only fetches\n"
+                    + "  test data may instead be named in <"
+                    + TestDataProperties.DECLARATION + ">\n"
+                    + "  in the workspace root POM."
+                    + (misused.isEmpty() ? "" : "\n  Declared as test data, but"
+                            + " also used elsewhere:\n"
+                            + String.join("\n", misused))));
         }
     },
 

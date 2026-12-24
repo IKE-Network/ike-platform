@@ -1,6 +1,6 @@
 ---
-date_published: 2026-12-22
-date_modified: 2026-12-22
+date_published: 2026-12-23
+date_modified: 2026-12-23
 canonical_url: https://ike.network/ike-platform/ike-workspace-maven-plugin/ws-goals.html
 ---
 
@@ -513,6 +513,10 @@ A working set tags its members the way those members already tag themselves, in 
 ```
 
 Detection reads a repository’s real release history through this style, so a member whose upstream already released at `1.127.1` enters the cycle as "one release behind", not "never released". Tags that merely resemble releases — dated tags, hand-cut development tags, checkpoint tags — are excluded by pattern, not by glob alone.
+
+`ws:release-status`, `ws:record-release-publish`, the checkpoint report and the GitHub Releases that `ws:release-publish` creates follow the same setting.
+
+A member released alone, with `ike:release-publish` in its own repository, cannot see the working set’s setting. A member that is released that way declares the same property in its own root POM.
 
 #### [#snapshot-test-data](#snapshot-test-data)SNAPSHOT test data
 

@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang=""><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="stylesheet" href="jacoco-resources/ike-theme.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ReleaseStatusInspector.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><a href="../index.html" style="font-weight:bold;margin-right:8px">← Project Site</a> | <span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">IKE Workspace Maven Plugin</a> &gt; <a href="index.source.html" class="el_package">network.ike.plugin.ws</a> &gt; <span class="el_source">ReleaseStatusInspector.java</span></div><h1>ReleaseStatusInspector.java</h1><pre class="source lang-java linenums">package network.ike.plugin.ws;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -32,52 +33,52 @@ public final class ReleaseStatusInspector {
      * git artifacts alone. Cycle 2+ of #187 will refine these states
      * once a {@code .ike/release-state.json} file is also available.
      */
-<span class="fc" id="L35">    public enum Status {</span>
+<span class="fc" id="L36">    public enum Status {</span>
         /**
          * No in-flight release artifacts. The subproject is either
          * fully released or has never been released.
          */
-<span class="fc" id="L40">        CLEAN(&quot;✓&quot;, &quot;clean&quot;),</span>
+<span class="fc" id="L41">        CLEAN(&quot;✓&quot;, &quot;clean&quot;),</span>
 
         /**
          * The subproject has at least one of: a {@code release/*}
          * branch left behind by an interrupted release, a local
-         * {@code v*} tag that was never pushed to {@code origin}.
+         * release tag that was never pushed to {@code origin}.
          * A previous release attempt did not run to completion.
          */
-<span class="fc" id="L48">        IN_FLIGHT(&quot;⚠&quot;, &quot;in-flight&quot;),</span>
+<span class="fc" id="L49">        IN_FLIGHT(&quot;⚠&quot;, &quot;in-flight&quot;),</span>
 
         /**
          * Contradictory signals: a {@code release/*} branch is still
-         * present locally, AND the corresponding {@code v*} tag is
+         * present locally, AND the corresponding release tag is
          * already on {@code origin}. The release likely completed on
          * another machine (or via a manual recovery), and the local
          * branch is stale debris.
          */
-<span class="fc" id="L57">        DIVERGED(&quot;✗&quot;, &quot;diverged&quot;),</span>
+<span class="fc" id="L58">        DIVERGED(&quot;✗&quot;, &quot;diverged&quot;),</span>
 
         /**
          * The subproject directory is not present in the workspace
          * checkout. No inference possible.
          */
-<span class="fc" id="L63">        ABSENT(&quot;─&quot;, &quot;not checked out&quot;);</span>
+<span class="fc" id="L64">        ABSENT(&quot;─&quot;, &quot;not checked out&quot;);</span>
 
         private final String badge;
         private final String label;
 
-<span class="fc" id="L68">        Status(String badge, String label) {</span>
-<span class="fc" id="L69">            this.badge = badge;</span>
-<span class="fc" id="L70">            this.label = label;</span>
-<span class="fc" id="L71">        }</span>
+<span class="fc" id="L69">        Status(String badge, String label) {</span>
+<span class="fc" id="L70">            this.badge = badge;</span>
+<span class="fc" id="L71">            this.label = label;</span>
+<span class="fc" id="L72">        }</span>
 
         /** Single-character glyph suitable for status-line output. */
         public String badge() {
-<span class="fc" id="L75">            return badge;</span>
+<span class="fc" id="L76">            return badge;</span>
         }
 
         /** Lowercase human label. */
         public String label() {
-<span class="fc" id="L80">            return label;</span>
+<span class="fc" id="L81">            return label;</span>
         }
     }
 
@@ -96,7 +97,7 @@ public final class ReleaseStatusInspector {
      * @param releaseBranches       local branch names matching
      *                              {@code release/*} (typically empty
      *                              when no release is in flight)
-     * @param localTags             local tags matching {@code v*}
+     * @param localTags             local release tags
      * @param remoteTags            tags present on {@code origin}
      *                              matching {@code v*} (best-effort —
      *                              empty when {@code origin} cannot be
@@ -106,7 +107,7 @@ public final class ReleaseStatusInspector {
      *                              suppresses the local-only-tag
      *                              warning to avoid false positives
      */
-<span class="fc" id="L109">    public record Observation(</span>
+<span class="fc" id="L110">    public record Observation(</span>
             String subprojectName,
             boolean checkedOut,
             String currentVersion,
@@ -128,13 +129,13 @@ public final class ReleaseStatusInspector {
      * @param currentBranch             the checked-out branch
      * @param inFlightReleaseBranches   {@code release/*} branches still
      *                                  present locally
-     * @param localOnlyTags             local {@code v*} tags not yet on
+     * @param localOnlyTags             local release tags not yet on
      *                                  {@code origin}
      * @param details                   ordered diagnostic lines
      *                                  describing the inputs that led
      *                                  to {@code status}
      */
-<span class="fc" id="L137">    public record Finding(</span>
+<span class="fc" id="L138">    public record Finding(</span>
             String subprojectName,
             Status status,
             String currentVersion,
@@ -155,7 +156,7 @@ public final class ReleaseStatusInspector {
      *       {@code origin}, return {@link Status#DIVERGED} — the
      *       release happened elsewhere; the local branch is debris.&lt;/li&gt;
      *   &lt;li&gt;If any {@code release/*} branch exists locally, or any
-     *       local {@code v*} tag is missing from the remote (and the
+     *       local release tag is missing from the remote (and the
      *       remote was reachable), return {@link Status#IN_FLIGHT}.&lt;/li&gt;
      *   &lt;li&gt;Otherwise return {@link Status#CLEAN}.&lt;/li&gt;
      * &lt;/ol&gt;
@@ -164,97 +165,99 @@ public final class ReleaseStatusInspector {
      * @return the classification result
      */
     public static Finding classify(Observation obs) {
-<span class="fc bfc" id="L167" title="All 2 branches covered.">        if (!obs.checkedOut()) {</span>
-<span class="fc" id="L168">            return new Finding(</span>
-<span class="fc" id="L169">                    obs.subprojectName(),</span>
+<span class="fc bfc" id="L168" title="All 2 branches covered.">        if (!obs.checkedOut()) {</span>
+<span class="fc" id="L169">            return new Finding(</span>
+<span class="fc" id="L170">                    obs.subprojectName(),</span>
                     Status.ABSENT,
-<span class="fc" id="L171">                    obs.currentVersion(),</span>
-<span class="fc" id="L172">                    obs.currentBranch(),</span>
-<span class="fc" id="L173">                    List.of(),</span>
+<span class="fc" id="L172">                    obs.currentVersion(),</span>
+<span class="fc" id="L173">                    obs.currentBranch(),</span>
 <span class="fc" id="L174">                    List.of(),</span>
-<span class="fc" id="L175">                    List.of(&quot;Subproject directory not present.&quot;));</span>
+<span class="fc" id="L175">                    List.of(),</span>
+<span class="fc" id="L176">                    List.of(&quot;Subproject directory not present.&quot;));</span>
         }
 
-<span class="fc" id="L178">        List&lt;String&gt; details = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L179">        List&lt;String&gt; details = new ArrayList&lt;&gt;();</span>
 
         // Local-only tags = local tags missing on origin (only meaningful
         // when origin was reachable; otherwise the absence is noise).
         List&lt;String&gt; localOnlyTags;
-<span class="fc bfc" id="L183" title="All 2 branches covered.">        if (obs.remoteReachable()) {</span>
-<span class="fc" id="L184">            localOnlyTags = new ArrayList&lt;&gt;();</span>
-<span class="fc bfc" id="L185" title="All 2 branches covered.">            for (String t : obs.localTags()) {</span>
-<span class="fc bfc" id="L186" title="All 2 branches covered.">                if (!obs.remoteTags().contains(t)) {</span>
-<span class="fc" id="L187">                    localOnlyTags.add(t);</span>
+<span class="fc bfc" id="L184" title="All 2 branches covered.">        if (obs.remoteReachable()) {</span>
+<span class="fc" id="L185">            localOnlyTags = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L186" title="All 2 branches covered.">            for (String t : obs.localTags()) {</span>
+<span class="fc bfc" id="L187" title="All 2 branches covered.">                if (!obs.remoteTags().contains(t)) {</span>
+<span class="fc" id="L188">                    localOnlyTags.add(t);</span>
                 }
-<span class="fc" id="L189">            }</span>
+<span class="fc" id="L190">            }</span>
         } else {
-<span class="fc" id="L191">            localOnlyTags = List.of();</span>
-<span class="fc" id="L192">            details.add(&quot;origin unreachable — local-only tag check skipped.&quot;);</span>
+<span class="fc" id="L192">            localOnlyTags = List.of();</span>
+<span class="fc" id="L193">            details.add(&quot;origin unreachable — local-only tag check skipped.&quot;);</span>
         }
 
-<span class="fc" id="L195">        List&lt;String&gt; releaseBranches = new ArrayList&lt;&gt;(obs.releaseBranches());</span>
+<span class="fc" id="L196">        List&lt;String&gt; releaseBranches = new ArrayList&lt;&gt;(obs.releaseBranches());</span>
 
         // DIVERGED: release branch present AND its tag is on origin.
         // The release was carried to completion elsewhere and the
         // branch debris should be cleaned up locally.
-<span class="fc" id="L200">        Set&lt;String&gt; remoteVersions = new LinkedHashSet&lt;&gt;();</span>
-<span class="fc bfc" id="L201" title="All 2 branches covered.">        for (String t : obs.remoteTags()) {</span>
-<span class="pc bpc" id="L202" title="1 of 2 branches missed.">            if (t.startsWith(&quot;v&quot;)) {</span>
-<span class="fc" id="L203">                remoteVersions.add(t.substring(1));</span>
-            }
-<span class="fc" id="L205">        }</span>
-<span class="fc" id="L206">        boolean diverged = false;</span>
-<span class="fc bfc" id="L207" title="All 2 branches covered.">        for (String branch : releaseBranches) {</span>
-            // branch shape is &quot;release/&lt;version&gt;&quot;
-<span class="pc bpc" id="L209" title="1 of 2 branches missed.">            if (branch.startsWith(&quot;release/&quot;)) {</span>
-<span class="fc" id="L210">                String version = branch.substring(&quot;release/&quot;.length());</span>
-<span class="fc bfc" id="L211" title="All 2 branches covered.">                if (remoteVersions.contains(version)) {</span>
-<span class="fc" id="L212">                    diverged = true;</span>
-<span class="fc" id="L213">                    details.add(&quot;Release branch '&quot; + branch</span>
-                            + &quot;' is local-only, but origin already has tag v&quot;
-                            + version + &quot;.&quot;);
+<span class="fc" id="L201">        Map&lt;String, String&gt; remoteTagByVersion = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L202" title="All 2 branches covered.">        for (String t : obs.remoteTags()) {</span>
+<span class="fc bfc" id="L203" title="All 2 branches covered.">            for (ReleaseTagStyle style : ReleaseTagStyle.values()) {</span>
+<span class="fc bfc" id="L204" title="All 2 branches covered.">                if (style.isReleaseTag(t)) {</span>
+<span class="fc" id="L205">                    remoteTagByVersion.put(style.versionOf(t), t);</span>
                 }
             }
-<span class="fc" id="L218">        }</span>
-<span class="fc bfc" id="L219" title="All 2 branches covered.">        if (diverged) {</span>
-<span class="fc" id="L220">            return new Finding(</span>
-<span class="fc" id="L221">                    obs.subprojectName(),</span>
+<span class="fc" id="L208">        }</span>
+<span class="fc" id="L209">        boolean diverged = false;</span>
+<span class="fc bfc" id="L210" title="All 2 branches covered.">        for (String branch : releaseBranches) {</span>
+            // branch shape is &quot;release/&lt;version&gt;&quot;
+<span class="pc bpc" id="L212" title="1 of 2 branches missed.">            if (branch.startsWith(&quot;release/&quot;)) {</span>
+<span class="fc" id="L213">                String version = branch.substring(&quot;release/&quot;.length());</span>
+<span class="fc bfc" id="L214" title="All 2 branches covered.">                if (remoteTagByVersion.containsKey(version)) {</span>
+<span class="fc" id="L215">                    diverged = true;</span>
+<span class="fc" id="L216">                    details.add(&quot;Release branch '&quot; + branch</span>
+                            + &quot;' is local-only, but origin already has tag &quot;
+<span class="fc" id="L218">                            + remoteTagByVersion.get(version) + &quot;.&quot;);</span>
+                }
+            }
+<span class="fc" id="L221">        }</span>
+<span class="fc bfc" id="L222" title="All 2 branches covered.">        if (diverged) {</span>
+<span class="fc" id="L223">            return new Finding(</span>
+<span class="fc" id="L224">                    obs.subprojectName(),</span>
                     Status.DIVERGED,
-<span class="fc" id="L223">                    obs.currentVersion(),</span>
-<span class="fc" id="L224">                    obs.currentBranch(),</span>
+<span class="fc" id="L226">                    obs.currentVersion(),</span>
+<span class="fc" id="L227">                    obs.currentBranch(),</span>
                     releaseBranches,
                     localOnlyTags,
                     details);
         }
 
-<span class="fc bfc" id="L230" title="All 2 branches covered.">        if (!releaseBranches.isEmpty()) {</span>
-<span class="fc" id="L231">            details.add(&quot;Release branch(es) still present locally: &quot;</span>
-<span class="fc" id="L232">                    + String.join(&quot;, &quot;, releaseBranches));</span>
+<span class="fc bfc" id="L233" title="All 2 branches covered.">        if (!releaseBranches.isEmpty()) {</span>
+<span class="fc" id="L234">            details.add(&quot;Release branch(es) still present locally: &quot;</span>
+<span class="fc" id="L235">                    + String.join(&quot;, &quot;, releaseBranches));</span>
         }
-<span class="fc bfc" id="L234" title="All 2 branches covered.">        if (!localOnlyTags.isEmpty()) {</span>
-<span class="fc" id="L235">            details.add(&quot;Local tag(s) not on origin: &quot;</span>
-<span class="fc" id="L236">                    + String.join(&quot;, &quot;, localOnlyTags));</span>
+<span class="fc bfc" id="L237" title="All 2 branches covered.">        if (!localOnlyTags.isEmpty()) {</span>
+<span class="fc" id="L238">            details.add(&quot;Local tag(s) not on origin: &quot;</span>
+<span class="fc" id="L239">                    + String.join(&quot;, &quot;, localOnlyTags));</span>
         }
 
-<span class="fc bfc" id="L239" title="All 4 branches covered.">        if (!releaseBranches.isEmpty() || !localOnlyTags.isEmpty()) {</span>
-<span class="fc" id="L240">            return new Finding(</span>
-<span class="fc" id="L241">                    obs.subprojectName(),</span>
+<span class="fc bfc" id="L242" title="All 4 branches covered.">        if (!releaseBranches.isEmpty() || !localOnlyTags.isEmpty()) {</span>
+<span class="fc" id="L243">            return new Finding(</span>
+<span class="fc" id="L244">                    obs.subprojectName(),</span>
                     Status.IN_FLIGHT,
-<span class="fc" id="L243">                    obs.currentVersion(),</span>
-<span class="fc" id="L244">                    obs.currentBranch(),</span>
+<span class="fc" id="L246">                    obs.currentVersion(),</span>
+<span class="fc" id="L247">                    obs.currentBranch(),</span>
                     releaseBranches,
                     localOnlyTags,
                     details);
         }
 
-<span class="fc" id="L250">        details.add(&quot;No in-flight release artifacts.&quot;);</span>
-<span class="fc" id="L251">        return new Finding(</span>
-<span class="fc" id="L252">                obs.subprojectName(),</span>
+<span class="fc" id="L253">        details.add(&quot;No in-flight release artifacts.&quot;);</span>
+<span class="fc" id="L254">        return new Finding(</span>
+<span class="fc" id="L255">                obs.subprojectName(),</span>
                 Status.CLEAN,
-<span class="fc" id="L254">                obs.currentVersion(),</span>
-<span class="fc" id="L255">                obs.currentBranch(),</span>
-<span class="fc" id="L256">                List.of(),</span>
-<span class="fc" id="L257">                List.of(),</span>
+<span class="fc" id="L257">                obs.currentVersion(),</span>
+<span class="fc" id="L258">                obs.currentBranch(),</span>
+<span class="fc" id="L259">                List.of(),</span>
+<span class="fc" id="L260">                List.of(),</span>
                 details);
     }
 }

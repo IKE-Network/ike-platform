@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang=""><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="stylesheet" href="jacoco-resources/ike-theme.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>SiteHost.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><a href="../index.html" style="font-weight:bold;margin-right:8px">← Project Site</a> | <span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">IKE Workspace Maven Plugin</a> &gt; <a href="index.source.html" class="el_package">network.ike.plugin.ws</a> &gt; <span class="el_source">SiteHost.java</span></div><h1>SiteHost.java</h1><pre class="source lang-java linenums">package network.ike.plugin.ws;
+
+import network.ike.plugin.ReleaseSupport;
+import org.apache.maven.api.plugin.Log;
+import org.apache.maven.api.plugin.MojoException;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Commands that workspace goals run on the IKE site host — today, removing
+ * a finished feature's snapshot sites (IKE-Network/ike-issues#982, #1101).
+ *
+ * &lt;p&gt;Two rules keep these commands from reaching the host when they should
+ * not, and from waiting on it when it does not answer:
+ * &lt;ul&gt;
+ *   &lt;li&gt;&lt;b&gt;A goal runs them through a {@link Runner}.&lt;/b&gt; Goals use
+ *       {@link #SUBPROCESS}; the plugin's tests give every goal a runner that
+ *       records each command and runs nothing, so the test suite never
+ *       reaches the site host.&lt;/li&gt;
+ *   &lt;li&gt;&lt;b&gt;ssh never waits for a person.&lt;/b&gt; The command runs ssh in batch
+ *       mode with a connect timeout, so a host that does not answer, a
+ *       missing key or an unknown host key fails within
+ *       {@value #CONNECT_TIMEOUT_SECONDS} seconds. The runner also stops any
+ *       command still running after {@link #TIME_LIMIT} — the backstop for
+ *       an SSH agent waiting for an approval on screen, which batch mode does
+ *       not cover.&lt;/li&gt;
+ * &lt;/ul&gt;
+ */
+final class SiteHost {
+
+    /** Seconds ssh may take to connect and finish its handshake. */
+    static final int CONNECT_TIMEOUT_SECONDS = 10;
+
+    /** How long a site host command may run before it is stopped. */
+<span class="fc" id="L42">    static final Duration TIME_LIMIT = Duration.ofMinutes(2);</span>
+
+    /**
+     * Runs a site host command. A runner throws {@link MojoException} when
+     * the command fails, so the caller can report what was not done.
+     */
+    @FunctionalInterface
+    interface Runner {
+
+        /**
+         * Run one command.
+         *
+         * @param workDir directory to run it from
+         * @param command the command and its arguments
+         * @param log     Maven logger
+         * @throws MojoException if the command fails, cannot start, or is
+         *                       stopped at the time limit
+         */
+        void run(File workDir, List&lt;String&gt; command, Log log)
+                throws MojoException;
+    }
+
+    /** Runs each command as a subprocess, stopped at {@link #TIME_LIMIT}. */
+<span class="fc" id="L65">    static final Runner SUBPROCESS = subprocess(TIME_LIMIT);</span>
+
+    private SiteHost() {
+    }
+
+    /**
+     * The command that removes a directory on the site host:
+     * {@code ssh -o BatchMode=yes -o ConnectTimeout=10 proxy rm -rf &lt;path&gt;}.
+     *
+     * @param remotePath absolute path on the site host, under
+     *                   {@link ReleaseSupport#SITE_DISK_BASE}
+     * @return the command and its arguments
+     * @throws MojoException if the path is outside the site base or too
+     *                       shallow to remove safely
+     */
+    static List&lt;String&gt; removeDirectory(String remotePath) throws MojoException {
+<span class="fc" id="L81">        ReleaseSupport.validateRemotePath(remotePath);</span>
+<span class="fc" id="L82">        return List.of(&quot;ssh&quot;,</span>
+                &quot;-o&quot;, &quot;BatchMode=yes&quot;,
+                &quot;-o&quot;, &quot;ConnectTimeout=&quot; + CONNECT_TIMEOUT_SECONDS,
+                ReleaseSupport.SITE_SSH_HOST,
+                &quot;rm&quot;, &quot;-rf&quot;, remotePath);
+    }
+
+    /**
+     * A runner that runs each command as a subprocess and stops it once it
+     * has run for {@code timeLimit}. Its standard input is closed, so a
+     * command can never sit waiting for typed input.
+     *
+     * @param timeLimit how long a command may run
+     * @return the runner
+     */
+    static Runner subprocess(Duration timeLimit) {
+<span class="fc" id="L98">        return (workDir, command, log) -&gt; runWithTimeLimit(</span>
+                workDir, command, log, timeLimit);
+    }
+
+    private static void runWithTimeLimit(File workDir, List&lt;String&gt; command,
+                                         Log log, Duration timeLimit)
+            throws MojoException {
+<span class="fc" id="L105">        String shown = String.join(&quot; &quot;, command);</span>
+<span class="fc" id="L106">        log.debug(&quot;» &quot; + shown);</span>
+        Process process;
+        try {
+<span class="fc" id="L109">            process = new ProcessBuilder(command)</span>
+<span class="fc" id="L110">                    .directory(workDir)</span>
+<span class="fc" id="L111">                    .redirectErrorStream(true)</span>
+<span class="fc" id="L112">                    .start();</span>
+<span class="fc" id="L113">            process.getOutputStream().close();</span>
+<span class="nc" id="L114">        } catch (IOException e) {</span>
+<span class="nc" id="L115">            throw new MojoException(&quot;Could not start &quot; + shown + &quot;: &quot;</span>
+<span class="nc" id="L116">                    + e.getMessage(), e);</span>
+<span class="fc" id="L117">        }</span>
+
+        // Read the output on its own thread, so the wait below can end
+        // at the time limit even while the command is still writing.
+<span class="fc" id="L121">        ByteArrayOutputStream output = new ByteArrayOutputStream();</span>
+<span class="fc" id="L122">        Thread reader = Thread.ofVirtual().start(</span>
+<span class="fc" id="L123">                () -&gt; drain(process.getInputStream(), output));</span>
+        try {
+<span class="fc bfc" id="L125" title="All 2 branches covered.">            if (!process.waitFor(timeLimit.toMillis(), TimeUnit.MILLISECONDS)) {</span>
+<span class="fc" id="L126">                process.destroyForcibly();</span>
+<span class="fc" id="L127">                process.waitFor(5, TimeUnit.SECONDS);</span>
+<span class="fc" id="L128">                throw new MojoException(&quot;Stopped &quot; + shown + &quot; after &quot;</span>
+<span class="fc" id="L129">                        + describe(timeLimit) + &quot; — it had not finished.&quot;</span>
+                        + &quot; The site host did not answer, or ssh was waiting&quot;
+                        + &quot; on an agent or a prompt. Check that `ssh &quot;
+                        + ReleaseSupport.SITE_SSH_HOST
+                        + &quot; true` returns at once on this machine.&quot;);
+            }
+<span class="fc" id="L135">            reader.join(Duration.ofSeconds(5));</span>
+<span class="nc" id="L136">        } catch (InterruptedException e) {</span>
+<span class="nc" id="L137">            process.destroyForcibly();</span>
+<span class="nc" id="L138">            Thread.currentThread().interrupt();</span>
+<span class="nc" id="L139">            throw new MojoException(&quot;Interrupted while running &quot; + shown, e);</span>
+<span class="fc" id="L140">        }</span>
+
+<span class="fc" id="L142">        int exit = process.exitValue();</span>
+<span class="fc bfc" id="L143" title="All 2 branches covered.">        if (exit != 0) {</span>
+<span class="fc" id="L144">            String detail = output.toString(StandardCharsets.UTF_8).trim();</span>
+<span class="fc" id="L145">            throw new MojoException(shown + &quot; failed (exit &quot; + exit + &quot;)&quot;</span>
+<span class="pc bpc" id="L146" title="1 of 2 branches missed.">                    + (detail.isEmpty() ? &quot;&quot; : &quot;: &quot; + detail));</span>
+        }
+<span class="fc" id="L148">    }</span>
+
+    private static void drain(InputStream in, ByteArrayOutputStream out) {
+<span class="fc" id="L151">        try (in) {</span>
+<span class="fc" id="L152">            in.transferTo(out);</span>
+<span class="nc" id="L153">        } catch (IOException _) {</span>
+            // The stream closes under the reader when a stopped command is
+            // destroyed; what was read by then is all the output there is.
+<span class="fc" id="L156">        }</span>
+<span class="fc" id="L157">    }</span>
+
+    private static String describe(Duration duration) {
+<span class="fc" id="L160">        long seconds = duration.toSeconds();</span>
+<span class="pc bpc" id="L161" title="1 of 2 branches missed.">        return seconds &gt; 0 ? seconds + &quot; s&quot; : duration.toMillis() + &quot; ms&quot;;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.15.202606040825</span></div></body></html>

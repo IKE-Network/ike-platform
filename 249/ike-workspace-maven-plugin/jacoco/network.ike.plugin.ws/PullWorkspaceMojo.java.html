@@ -1,0 +1,790 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang=""><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="stylesheet" href="jacoco-resources/ike-theme.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>PullWorkspaceMojo.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><a href="../index.html" style="font-weight:bold;margin-right:8px">← Project Site</a> | <span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">IKE Workspace Maven Plugin</a> &gt; <a href="index.source.html" class="el_package">network.ike.plugin.ws</a> &gt; <span class="el_source">PullWorkspaceMojo.java</span></div><h1>PullWorkspaceMojo.java</h1><pre class="source lang-java linenums">package network.ike.plugin.ws;
+
+import network.ike.plugin.support.GoalReportBuilder;
+import network.ike.plugin.ws.vcs.VcsOperations;
+
+import network.ike.workspace.WorkingSet;
+import network.ike.workspace.WorkspaceGraph;
+import org.apache.maven.api.plugin.MojoException;
+import org.apache.maven.api.plugin.annotations.Mojo;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * Pull latest changes across the workspace.
+ *
+ * &lt;p&gt;When the workspace root is itself a git repository (i.e., it has a
+ * {@code .git} directory), it is pulled first so any changes to the root
+ * POM or {@code workspace.yaml} land before subproject operations run.
+ * Then each cloned subproject is pulled in topological order
+ * (dependencies first). Uninitialized components are skipped with a
+ * warning.
+ *
+ * &lt;p&gt;Each repository is pulled the least invasive way that takes its
+ * upstream's commits in:
+ * &lt;ul&gt;
+ *   &lt;li&gt;&lt;b&gt;Up to date&lt;/b&gt; — the upstream is already an ancestor of
+ *       {@code HEAD} (however many local commits, merges included, are
+ *       ahead): reported, not touched.&lt;/li&gt;
+ *   &lt;li&gt;&lt;b&gt;Behind only&lt;/b&gt; — fast-forward.&lt;/li&gt;
+ *   &lt;li&gt;&lt;b&gt;Diverged&lt;/b&gt; — rebase the local commits onto the upstream;
+ *       with {@code --rebase-merges} when they include merge commits (a
+ *       working-set root's sibling landings), so merges are kept, never
+ *       flattened.&lt;/li&gt;
+ * &lt;/ul&gt;
+ * A pull that stops is aborted, so a repository is never left
+ * mid-rebase; the report names it and the conflicting files.
+ *
+ * &lt;p&gt;When any repository's pull failed — stopped and aborted, refused
+ * because the repository is mid-rebase or mid-merge, or a failed fetch —
+ * the goal fails once every repository has been tried, naming each one,
+ * after writing its report (IKE-Network/ike-issues#1467). A repository
+ * with no upstream is reported, not failed.
+ *
+ * &lt;p&gt;&lt;strong&gt;Single repo (no {@code workspace.yaml})&lt;/strong&gt;: operates on
+ * the current repository only — a working set of one — pulling its tracked
+ * branch the same way. The scope is resolved via
+ * {@link #resolveWorkingSet()} (IKE-Network/ike-issues#703, completing the
+ * #611 working-set migration so {@code ws:pull} matches {@code ws:commit} /
+ * {@code ws:push}).
+ *
+ * &lt;pre&gt;{@code
+ * mvn ws:pull
+ * }&lt;/pre&gt;
+ */
+@Mojo(name = &quot;pull&quot;, projectRequired = false, aggregator = true)
+public class PullWorkspaceMojo extends AbstractWorkspaceMojo {
+
+    /** Creates this goal instance. */
+<span class="fc" id="L64">    public PullWorkspaceMojo() {}</span>
+
+    @Override
+    protected WorkspaceReportSpec runGoal() throws MojoException {
+        // Resolve the scope once: a workspace pulls its subprojects + root;
+        // a bare repo is a working set of one (IKE-Network/ike-issues#703,
+        // completing the #611 working-set migration).
+<span class="fc" id="L71">        WorkingSet workingSet = resolveWorkingSet();</span>
+<span class="fc bfc" id="L72" title="All 2 branches covered.">        if (!workingSet.isWorkspace()) {</span>
+<span class="fc" id="L73">            return pullSingleRepo(workingSet.root().toFile(),</span>
+<span class="fc" id="L74">                    workingSet.members().getFirst().name());</span>
+        }
+<span class="fc" id="L76">        return pullWorkspace();</span>
+    }
+
+    /**
+     * Pull every member of a workspace: the workspace root first (so any
+     * update to the root POM or {@code workspace.yaml} is observed before
+     * subproject pulls, #179), then each cloned subproject in topological
+     * order. Gated by a workspace-wide working-tree-clean preflight
+     * (#132/#154).
+     *
+     * @return the pull report for the workspace
+     */
+    private WorkspaceReportSpec pullWorkspace() throws MojoException {
+<span class="fc" id="L89">        WorkspaceGraph graph = loadGraph();</span>
+<span class="fc" id="L90">        File root = workspaceRoot();</span>
+
+<span class="fc" id="L92">        Set&lt;String&gt; targets = graph.manifest().subprojects().keySet();</span>
+
+<span class="fc" id="L94">        List&lt;String&gt; sorted = graph.topologicalSort(new LinkedHashSet&lt;&gt;(targets));</span>
+
+        // Sync goal (#780): rather than refuse on uncommitted work — the
+        // normal state of a Syncthing-bridged workspace — each repo's WIP is
+        // auto-stashed before its pull and re-applied after (see pullStashed).
+<span class="fc" id="L99">        printPullBanner();</span>
+
+<span class="fc" id="L101">        List&lt;PullRow&gt; rows = new ArrayList&lt;&gt;();</span>
+
+        // Pull workspace root if it has a .git directory (#179). Must run
+        // before subproject pulls so any update to the root POM or
+        // workspace.yaml is observed by downstream steps.
+<span class="fc bfc" id="L106" title="All 2 branches covered.">        if (new File(root, &quot;.git&quot;).exists()) {</span>
+<span class="fc" id="L107">            rows.add(pullStashed(root, &quot;workspace root&quot;, true));</span>
+        }
+
+<span class="fc bfc" id="L110" title="All 2 branches covered.">        for (String name : sorted) {</span>
+<span class="fc" id="L111">            File dir = new File(root, name);</span>
+<span class="fc" id="L112">            File gitDir = new File(dir, &quot;.git&quot;);</span>
+
+<span class="pc bpc" id="L114" title="1 of 2 branches missed.">            if (!gitDir.exists()) {</span>
+<span class="nc" id="L115">                getLog().info(Ansi.yellow(&quot;  ⚠ &quot;) + name + &quot; — not cloned, skipping&quot;);</span>
+<span class="nc" id="L116">                rows.add(PullRow.notCloned(name));</span>
+<span class="nc" id="L117">                continue;</span>
+            }
+<span class="fc" id="L119">            rows.add(pullStashed(dir, name, false));</span>
+<span class="fc" id="L120">        }</span>
+
+<span class="fc" id="L122">        WorkspaceReportSpec spec = pullReport(rows);</span>
+<span class="fc" id="L123">        PostMutationSync.refresh(root, getLog());</span>
+<span class="fc" id="L124">        return failOnFailedPulls(rows, spec);</span>
+    }
+
+    /**
+     * Pull a single repository — a working set of one (no
+     * {@code workspace.yaml}, IKE-Network/ike-issues#703). Applies the same
+     * per-repo pull logic the workspace path uses for
+     * each member, with no workspace preflight ({@code git}'s own rebase
+     * guard rejects a dirty tree) and no {@link PostMutationSync}
+     * (workspace-only).
+     *
+     * @param dir  the single repository's directory
+     * @param name the repository's directory name, used as the report label
+     * @return the pull report for the one repository
+     */
+    private WorkspaceReportSpec pullSingleRepo(File dir, String name) {
+<span class="fc" id="L140">        printPullBanner();</span>
+<span class="fc bfc" id="L141" title="All 2 branches covered.">        if (!new File(dir, &quot;.git&quot;).exists()) {</span>
+<span class="fc" id="L142">            throw new MojoException(&quot;ws:pull: &quot; + dir</span>
+                    + &quot; is not a git repository.&quot;);
+        }
+<span class="fc" id="L145">        List&lt;PullRow&gt; rows = List.of(pullStashed(dir, name, true));</span>
+<span class="fc" id="L146">        return failOnFailedPulls(rows, pullReport(rows));</span>
+    }
+
+    /**
+     * Fail the goal when any repository's pull failed, once every
+     * repository has been tried (IKE-Network/ike-issues#1467): the report
+     * is written first, with a failure banner, and the failure names each
+     * repository and why, so a script checking the exit code never takes a
+     * failed pull as pulled. A repository with no upstream is advisory and
+     * does not fail the goal.
+     *
+     * @param rows the per-repository pull outcomes
+     * @param spec the pull report
+     * @return {@code spec}, when no pull failed
+     * @throws WorkspaceReportException when any pull failed
+     */
+    private WorkspaceReportSpec failOnFailedPulls(List&lt;PullRow&gt; rows,
+                                                  WorkspaceReportSpec spec) {
+<span class="fc" id="L164">        List&lt;PullRow&gt; failures = rows.stream()</span>
+<span class="fc bfc" id="L165" title="All 2 branches covered.">                .filter(r -&gt; r.outcome == Outcome.FAILED).toList();</span>
+<span class="fc bfc" id="L166" title="All 2 branches covered.">        if (failures.isEmpty()) {</span>
+<span class="fc" id="L167">            return spec;</span>
+        }
+<span class="fc" id="L169">        int attempted = (int) rows.stream()</span>
+<span class="pc bpc" id="L170" title="1 of 2 branches missed.">                .filter(r -&gt; r.outcome != Outcome.NOT_CLONED).count();</span>
+<span class="fc" id="L171">        String counted = failures.size() + &quot; of &quot; + attempted</span>
+<span class="fc bfc" id="L172" title="All 2 branches covered.">                + (attempted == 1 ? &quot; repository&quot; : &quot; repositories&quot;);</span>
+<span class="fc" id="L173">        StringBuilder message = new StringBuilder(WsGoal.PULL.qualified())</span>
+<span class="fc" id="L174">                .append(&quot;: &quot;).append(counted).append(&quot; failed to pull:&quot;);</span>
+<span class="fc bfc" id="L175" title="All 2 branches covered.">        for (PullRow r : failures) {</span>
+<span class="fc" id="L176">            message.append(&quot;\n  ✗ &quot;).append(r.label)</span>
+<span class="fc" id="L177">                    .append(PushMojo.onBranch(r.branch)).append(&quot;: &quot;)</span>
+<span class="fc" id="L178">                    .append(firstLine(r.failureMessage));</span>
+<span class="fc" id="L179">        }</span>
+<span class="fc" id="L180">        message.append(&quot;\nEach was left where it was. To pull one by hand:&quot;);</span>
+<span class="fc bfc" id="L181" title="All 2 branches covered.">        for (PullRow r : failures) {</span>
+<span class="fc" id="L182">            message.append(&quot;\n  &quot;).append(r.retryCommand);</span>
+<span class="fc" id="L183">        }</span>
+<span class="fc" id="L184">        String banner = &quot;&gt; ⚠️ **Pull failed** — &quot; + counted</span>
+                + &quot; failed to pull. The goal failed; see **Failures** &quot;
+                + &quot;below.\n\n&quot;;
+<span class="fc" id="L187">        throw new WorkspaceReportException(message.toString(),</span>
+<span class="fc" id="L188">                new WorkspaceReportSpec(spec.goal(), banner + spec.content()));</span>
+    }
+
+    /**
+     * Pull {@code dir}. The repository is first assessed without touching
+     * it — fetch its upstream, count the commits on each side — and a
+     * repository with nothing to take in (its upstream already an ancestor
+     * of {@code HEAD}) is reported up to date and left exactly as it was:
+     * no stash, no rebase. Only a repository that is behind is
+     * integrated, auto-stashing any uncommitted work first and restoring
+     * it after (#780) — so a routine pull never refuses on the in-flight
+     * edits that are the normal state of a Syncthing-bridged workspace.
+     * Restore runs in a {@code finally}; a restore failure is reported
+     * (the WIP survives on {@code refs/ws-stash}) rather than masking the
+     * pull result, and the WIP is never re-applied onto a repository that
+     * is still mid-rebase.
+     *
+     * @param dir   the repository directory
+     * @param label the report label
+     * @param atCwd whether {@code dir} is the invocation directory
+     * @return the pull report row for {@code dir}
+     * @throws MojoException if the tree is dirty but cannot be stashed (e.g.
+     *                       {@code git user.email} is unset)
+     */
+    private PullRow pullStashed(File dir, String label, boolean atCwd)
+            throws MojoException {
+<span class="fc" id="L214">        Assessment assessment = assess(dir, label, atCwd);</span>
+<span class="fc bfc" id="L215" title="All 2 branches covered.">        if (assessment.settled() != null) {</span>
+<span class="fc" id="L216">            return assessment.settled();</span>
+        }
+<span class="fc" id="L218">        boolean stashed = AutoStashGuard.stashIfDirty(dir, getLog());</span>
+        try {
+<span class="fc" id="L220">            return integrate(dir, label, atCwd, assessment);</span>
+        } finally {
+<span class="fc" id="L222">            Optional&lt;String&gt; stuck = VcsOperations.operationInProgress(dir);</span>
+<span class="pc bpc" id="L223" title="1 of 4 branches missed.">            if (stashed &amp;&amp; stuck.isPresent()) {</span>
+<span class="nc" id="L224">                getLog().warn(&quot;  &quot; + label + &quot; is still mid-&quot; + stuck.get()</span>
+                        + &quot; — stashed WIP not restored; recover it from &quot;
+<span class="nc" id="L226">                        + &quot;refs/ws-stash once the &quot; + stuck.get()</span>
+                        + &quot; is finished or aborted.&quot;);
+            } else {
+                try {
+<span class="fc" id="L230">                    AutoStashGuard.restoreIfStashed(dir, getLog(), stashed);</span>
+<span class="nc" id="L231">                } catch (MojoException e) {</span>
+<span class="nc" id="L232">                    getLog().warn(&quot;  could not restore stashed WIP in &quot; + label</span>
+                            + &quot; — recover it from refs/ws-stash. &quot;
+<span class="nc" id="L234">                            + e.getMessage());</span>
+<span class="fc" id="L235">                }</span>
+            }
+        }
+    }
+
+    /** Print the goal banner, shared by the workspace and bare paths. */
+    private void printPullBanner() {
+<span class="fc" id="L242">        getLog().info(&quot;&quot;);</span>
+<span class="fc" id="L243">        getLog().info(header(&quot;Pull&quot;));</span>
+<span class="fc" id="L244">        getLog().info(&quot;══════════════════════════════════════════════════════════════&quot;);</span>
+<span class="fc" id="L245">        getLog().info(&quot;&quot;);</span>
+<span class="fc" id="L246">    }</span>
+
+    /**
+     * Tally the per-repo outcomes, log the one-line summary, and build the
+     * {@link WorkspaceReportSpec}. Shared by the workspace and single-repo
+     * paths so both render an identical report shape.
+     *
+     * @param rows the per-repository pull outcomes
+     * @return the pull report
+     */
+    private WorkspaceReportSpec pullReport(List&lt;PullRow&gt; rows) {
+<span class="fc bfc" id="L257" title="All 2 branches covered.">        int pulled = (int) rows.stream().filter(r -&gt; r.outcome == Outcome.PULLED).count();</span>
+<span class="fc bfc" id="L258" title="All 2 branches covered.">        int upToDate = (int) rows.stream().filter(r -&gt; r.outcome == Outcome.UP_TO_DATE).count();</span>
+<span class="fc bfc" id="L259" title="All 2 branches covered.">        int noUpstream = (int) rows.stream().filter(r -&gt; r.outcome == Outcome.NO_UPSTREAM).count();</span>
+<span class="pc bpc" id="L260" title="1 of 2 branches missed.">        int notCloned = (int) rows.stream().filter(r -&gt; r.outcome == Outcome.NOT_CLONED).count();</span>
+<span class="fc bfc" id="L261" title="All 2 branches covered.">        int failed = (int) rows.stream().filter(r -&gt; r.outcome == Outcome.FAILED).count();</span>
+
+<span class="fc" id="L263">        getLog().info(&quot;&quot;);</span>
+<span class="fc" id="L264">        StringBuilder summary = new StringBuilder();</span>
+<span class="fc" id="L265">        summary.append(pulled).append(&quot; pulled&quot;);</span>
+<span class="fc bfc" id="L266" title="All 2 branches covered.">        if (upToDate &gt; 0) summary.append(&quot;, &quot;).append(upToDate).append(&quot; up-to-date&quot;);</span>
+<span class="fc bfc" id="L267" title="All 2 branches covered.">        if (noUpstream &gt; 0) summary.append(&quot;, &quot;).append(noUpstream).append(&quot; without upstream&quot;);</span>
+<span class="pc bpc" id="L268" title="1 of 2 branches missed.">        if (notCloned &gt; 0) summary.append(&quot;, &quot;).append(notCloned).append(&quot; not cloned&quot;);</span>
+<span class="fc bfc" id="L269" title="All 2 branches covered.">        if (failed &gt; 0) summary.append(&quot;, &quot;).append(failed).append(&quot; failed&quot;);</span>
+<span class="fc" id="L270">        getLog().info(&quot;  Done: &quot; + summary);</span>
+<span class="fc" id="L271">        getLog().info(&quot;&quot;);</span>
+
+<span class="fc" id="L273">        return new WorkspaceReportSpec(WsGoal.PULL,</span>
+<span class="fc" id="L274">                buildPullReport(rows, summary.toString()));</span>
+    }
+
+    /**
+     * How a repository that is behind its upstream takes the upstream's
+     * commits in. Chosen from the commits on the local side only, so a
+     * repository is never rebased when a fast-forward does, and local
+     * merges are never flattened.
+     */
+<span class="fc" id="L283">    enum Strategy {</span>
+        /** No local commits: fast-forward to the upstream. */
+<span class="fc" id="L285">        FAST_FORWARD(&quot;fast-forward&quot;, &quot;git pull --ff-only&quot;),</span>
+        /** Linear local commits: rebase them onto the upstream. */
+<span class="fc" id="L287">        REBASE(&quot;rebase&quot;, &quot;git pull --rebase&quot;),</span>
+        /**
+         * Local commits include merges — a working-set root's sibling
+         * landings ({@code Merge feature/&lt;x&gt; into main}): rebase keeping
+         * them as merges. Flattened, the landings' {@code feature: set
+         * version …} commits replay in a line and stop on a
+         * {@code pom.xml} version conflict.
+         */
+<span class="fc" id="L295">        REBASE_MERGES(&quot;rebase, merges kept&quot;, &quot;git pull --rebase=merges&quot;);</span>
+
+        /** Report wording, e.g. {@code &quot;fast-forward&quot;}. */
+        final String label;
+        /** The same pull by hand, offered as the retry command. */
+        final String command;
+
+<span class="fc" id="L302">        Strategy(String label, String command) {</span>
+<span class="fc" id="L303">            this.label = label;</span>
+<span class="fc" id="L304">            this.command = command;</span>
+<span class="fc" id="L305">        }</span>
+    }
+
+    /**
+     * What a pull must do in one repository, decided before anything in
+     * it is touched: either a {@code settled} row (up to date, no
+     * upstream, or a failure to assess) or the {@code strategy} to
+     * integrate with.
+     *
+     * @param settled  the final row when nothing is to be integrated,
+     *                 else {@code null}
+     * @param branch   the current branch
+     * @param preHead  {@code HEAD} before the pull
+     * @param ahead    local commits not on the upstream
+     * @param behind   upstream commits not local
+     * @param strategy how to integrate, when {@code settled} is null
+     */
+<span class="fc" id="L322">    record Assessment(PullRow settled, String branch, String preHead,</span>
+                      int ahead, int behind, Strategy strategy) {
+
+        static Assessment settled(PullRow row) {
+<span class="fc" id="L326">            return new Assessment(row, row.branch(), null, 0, 0, null);</span>
+        }
+    }
+
+    /**
+     * Assess {@code dir} for a pull without changing its branch, index or
+     * working tree (#541's audit detail, plus the up-to-date test that
+     * keeps a pull from rebasing a repository it has nothing to bring
+     * into): fetch the upstream, then count the commits on each side.
+     *
+     * &lt;ul&gt;
+     *   &lt;li&gt;Mid-rebase, mid-merge, mid-cherry-pick — refused, never
+     *       pulled on top of and never aborted here: the operation is
+     *       not this goal's.&lt;/li&gt;
+     *   &lt;li&gt;No upstream — reported with a set-upstream command.&lt;/li&gt;
+     *   &lt;li&gt;Nothing behind (the upstream is an ancestor of
+     *       {@code HEAD}) — up to date, however many local commits or
+     *       merges are ahead.&lt;/li&gt;
+     *   &lt;li&gt;Behind — {@link Strategy#FAST_FORWARD} with nothing ahead,
+     *       {@link Strategy#REBASE_MERGES} when the commits ahead include
+     *       a merge, else {@link Strategy#REBASE}.&lt;/li&gt;
+     * &lt;/ul&gt;
+     *
+     * @param dir   the repository directory
+     * @param label the report label (&quot;workspace root&quot;, a subproject name,
+     *              or a single repository's directory name)
+     * @param atCwd {@code true} when {@code dir} is the invocation directory
+     *              (the workspace root, or the lone repo of a working set of
+     *              one) — recovery commands are then emitted plain; {@code
+     *              false} for a subproject, which gets a {@code cd} prefix
+     * @return the assessment
+     */
+    private Assessment assess(File dir, String label, boolean atCwd) {
+        String branch;
+        try {
+<span class="fc" id="L361">            branch = VcsOperations.currentBranch(dir);</span>
+<span class="nc" id="L362">        } catch (MojoException e) {</span>
+<span class="nc" id="L363">            getLog().warn(Ansi.red(&quot;  ✗ &quot;) + label + &quot; — &quot;</span>
+<span class="nc" id="L364">                    + e.getMessage());</span>
+<span class="nc" id="L365">            return Assessment.settled(PullRow.failure(label, &quot;?&quot;,</span>
+<span class="nc" id="L366">                    e.getMessage(), buildRetryCommand(label, atCwd, null)));</span>
+<span class="fc" id="L367">        }</span>
+
+<span class="fc" id="L369">        Optional&lt;String&gt; inProgress = VcsOperations.operationInProgress(dir);</span>
+<span class="fc bfc" id="L370" title="All 2 branches covered.">        if (inProgress.isPresent()) {</span>
+<span class="fc" id="L371">            String op = inProgress.get();</span>
+<span class="fc" id="L372">            String msg = label + &quot; is mid-&quot; + op + &quot; — not pulled; finish it (&quot;</span>
+                    + &quot;git &quot; + op + &quot; --continue) or abort it (git &quot; + op
+                    + &quot; --abort) first&quot;;
+<span class="fc" id="L375">            getLog().warn(Ansi.red(&quot;  ✗ &quot;) + msg);</span>
+<span class="fc" id="L376">            return Assessment.settled(PullRow.failure(label, branch, msg,</span>
+<span class="fc" id="L377">                    buildRetryCommand(label, atCwd, null)));</span>
+        }
+
+        // Detect &quot;no upstream&quot; up front: the pre-check is reliable and
+        // surfaces the right recovery command
+        // (drafts-actionable-remediation).
+<span class="fc bfc" id="L383" title="All 2 branches covered.">        if (VcsOperations.aheadBehindUpstream(dir).isEmpty()) {</span>
+<span class="fc" id="L384">            getLog().warn(Ansi.yellow(&quot;  ⚠ &quot;) + label</span>
+                    + &quot; — no upstream configured&quot;);
+<span class="fc" id="L386">            return Assessment.settled(PullRow.noUpstream(label, branch,</span>
+<span class="fc" id="L387">                    buildSetUpstreamCommand(label, branch, atCwd)));</span>
+        }
+
+        String preHead;
+        try {
+<span class="fc" id="L392">            preHead = VcsOperations.headSha(dir);</span>
+<span class="fc" id="L393">            VcsOperations.fetchUpstream(dir, getLog());</span>
+<span class="nc" id="L394">        } catch (MojoException e) {</span>
+<span class="nc" id="L395">            String msg = firstLine(e.getMessage());</span>
+<span class="nc" id="L396">            getLog().warn(Ansi.red(&quot;  ✗ &quot;) + label + &quot; — &quot; + msg);</span>
+<span class="nc" id="L397">            return Assessment.settled(PullRow.failure(label, branch, msg,</span>
+<span class="nc" id="L398">                    buildRetryCommand(label, atCwd, null)));</span>
+<span class="fc" id="L399">        }</span>
+
+<span class="fc" id="L401">        Optional&lt;int[]&gt; counts = VcsOperations.aheadBehindUpstream(dir);</span>
+<span class="pc bpc" id="L402" title="1 of 2 branches missed.">        if (counts.isEmpty()) {</span>
+<span class="nc" id="L403">            String msg = &quot;could not compare &quot; + branch</span>
+                    + &quot; with its upstream after the fetch&quot;;
+<span class="nc" id="L405">            getLog().warn(Ansi.red(&quot;  ✗ &quot;) + label + &quot; — &quot; + msg);</span>
+<span class="nc" id="L406">            return Assessment.settled(PullRow.failure(label, branch, msg,</span>
+<span class="nc" id="L407">                    buildRetryCommand(label, atCwd, null)));</span>
+        }
+<span class="fc" id="L409">        int ahead = counts.get()[0];</span>
+<span class="fc" id="L410">        int behind = counts.get()[1];</span>
+
+<span class="fc bfc" id="L412" title="All 2 branches covered.">        if (behind == 0) {</span>
+<span class="fc" id="L413">            getLog().info(Ansi.green(&quot;  = &quot;) + label</span>
+<span class="fc" id="L414">                    + &quot; — already up-to-date (&quot; + shorten(preHead)</span>
+<span class="fc bfc" id="L415" title="All 2 branches covered.">                    + (ahead &gt; 0 ? &quot;, &quot; + ahead + &quot; local commit&quot;</span>
+<span class="fc bfc" id="L416" title="All 2 branches covered.">                            + (ahead == 1 ? &quot;&quot; : &quot;s&quot;) + &quot; ahead&quot; : &quot;&quot;)</span>
+                    + &quot;)&quot;);
+<span class="fc" id="L418">            return Assessment.settled(</span>
+<span class="fc" id="L419">                    PullRow.upToDate(label, branch, preHead, ahead));</span>
+        }
+
+        Strategy strategy;
+<span class="fc bfc" id="L423" title="All 2 branches covered.">        if (ahead == 0) {</span>
+<span class="fc" id="L424">            strategy = Strategy.FAST_FORWARD;</span>
+        } else {
+            try {
+<span class="fc bfc" id="L427" title="All 2 branches covered.">                strategy = VcsOperations.mergeCommitCount(dir, &quot;@{u}..HEAD&quot;) &gt; 0</span>
+<span class="fc" id="L428">                        ? Strategy.REBASE_MERGES : Strategy.REBASE;</span>
+<span class="nc" id="L429">            } catch (MojoException e) {</span>
+                // Unknown: keep merges — on a linear history the result
+                // is the same as a plain rebase.
+<span class="nc" id="L432">                strategy = Strategy.REBASE_MERGES;</span>
+<span class="fc" id="L433">            }</span>
+        }
+<span class="fc" id="L435">        return new Assessment(null, branch, preHead, ahead, behind, strategy);</span>
+    }
+
+    /**
+     * Take the upstream's commits into {@code dir} by the assessed
+     * strategy, and capture enough state to render an audit-quality row
+     * in the markdown report (#541): pre/post {@code HEAD}, and the
+     * upstream commits taken in. A pull that stops is never left
+     * mid-rebase: it is aborted, which returns the branch, index and
+     * working tree to where they were, and the row names the repository
+     * and the conflicting files.
+     *
+     * @param dir        the repository directory
+     * @param label      the report label
+     * @param atCwd      whether {@code dir} is the invocation directory
+     * @param assessment the assessment from {@link #assess}, with a
+     *                   strategy
+     * @return the populated row
+     */
+    private PullRow integrate(File dir, String label, boolean atCwd,
+                              Assessment assessment) {
+<span class="fc" id="L456">        Strategy strategy = assessment.strategy();</span>
+<span class="fc" id="L457">        String preHead = assessment.preHead();</span>
+<span class="fc" id="L458">        getLog().info(Ansi.cyan(&quot;  ↓ &quot;) + label + &quot; — &quot;</span>
+<span class="fc" id="L459">                + assessment.behind() + &quot; behind&quot;</span>
+<span class="fc bfc" id="L460" title="All 2 branches covered.">                + (assessment.ahead() &gt; 0</span>
+<span class="fc" id="L461">                        ? &quot;, &quot; + assessment.ahead() + &quot; ahead&quot; : &quot;&quot;)</span>
+                + &quot; (&quot; + strategy.label + &quot;)&quot;);
+
+        // The upstream commits being taken in, read before the pull while
+        // preHead..@{u} still names exactly them (after a rebase,
+        // preHead..HEAD would also list the replayed local commits).
+<span class="fc" id="L467">        List&lt;String&gt; commits = safeCommitLog(dir, preHead, &quot;@{u}&quot;);</span>
+
+        try {
+<span class="pc bpc" id="L470" title="1 of 4 branches missed.">            switch (strategy) {</span>
+<span class="fc" id="L471">                case FAST_FORWARD -&gt; VcsOperations.mergeFfOnly(dir, getLog(), &quot;@{u}&quot;);</span>
+<span class="fc" id="L472">                case REBASE -&gt; VcsOperations.rebaseOntoUpstream(dir, getLog(), false);</span>
+<span class="fc" id="L473">                case REBASE_MERGES -&gt; VcsOperations.rebaseOntoUpstream(dir, getLog(), true);</span>
+            }
+<span class="fc" id="L475">        } catch (MojoException e) {</span>
+<span class="fc" id="L476">            return failedIntegration(dir, label, atCwd, assessment, e);</span>
+<span class="fc" id="L477">        }</span>
+
+        String postHead;
+        try {
+<span class="fc" id="L481">            postHead = VcsOperations.headSha(dir);</span>
+<span class="nc" id="L482">        } catch (MojoException e) {</span>
+            // The pull succeeded but we can't read HEAD — treat as
+            // pulled with unknown delta rather than fabricating one.
+<span class="nc" id="L485">            getLog().debug(&quot;Could not read HEAD after pull in &quot; + label</span>
+<span class="nc" id="L486">                    + &quot;: &quot; + e.getMessage());</span>
+<span class="nc" id="L487">            return PullRow.pulledUnknown(label, assessment.branch(), strategy);</span>
+<span class="fc" id="L488">        }</span>
+
+<span class="fc" id="L490">        int commitCount = commits.size();</span>
+<span class="fc" id="L491">        List&lt;String&gt; subjects = capCommitSubjects(commits);</span>
+
+<span class="fc" id="L493">        getLog().info(Ansi.green(&quot;  ✓ &quot;) + label + &quot; — &quot;</span>
+<span class="fc" id="L494">                + shorten(preHead) + &quot;..&quot; + shorten(postHead)</span>
+                + &quot; (&quot; + commitCount + &quot; commit&quot;
+<span class="pc bpc" id="L496" title="1 of 2 branches missed.">                + (commitCount == 1 ? &quot;&quot; : &quot;s&quot;) + &quot;, &quot; + strategy.label + &quot;)&quot;);</span>
+<span class="fc" id="L497">        return PullRow.pulled(label, assessment.branch(), preHead, postHead,</span>
+                commitCount, subjects, strategy);
+    }
+
+    /**
+     * Report a pull that stopped, after aborting the rebase (or merge)
+     * it left in progress so the repository is back where it was — never
+     * left detached with conflict markers for the sync layer to carry to
+     * other machines.
+     *
+     * @param dir        the repository directory
+     * @param label      the report label
+     * @param atCwd      whether {@code dir} is the invocation directory
+     * @param assessment the assessment the pull ran from
+     * @param failure    the failure the pull raised
+     * @return the failure row
+     */
+    private PullRow failedIntegration(File dir, String label, boolean atCwd,
+                                      Assessment assessment,
+                                      MojoException failure) {
+<span class="fc" id="L517">        Strategy strategy = assessment.strategy();</span>
+<span class="fc" id="L518">        List&lt;String&gt; conflicts = VcsOperations.conflictingFiles(dir);</span>
+<span class="pc bpc" id="L519" title="1 of 2 branches missed.">        String why = conflicts.isEmpty()</span>
+<span class="nc" id="L520">                ? gitReason(failure.getMessage())</span>
+<span class="fc" id="L521">                : &quot;conflict in &quot; + String.join(&quot;, &quot;, conflicts);</span>
+
+        String state;
+        try {
+<span class="fc" id="L525">            Optional&lt;String&gt; aborted = VcsOperations.abortInProgress(dir, getLog());</span>
+<span class="fc" id="L526">            String head = VcsOperations.headSha(dir);</span>
+<span class="fc" id="L527">            String branchNow = VcsOperations.currentBranch(dir);</span>
+<span class="fc" id="L528">            String where = shorten(head)</span>
+<span class="pc bpc" id="L529" title="1 of 2 branches missed.">                    + (branchNow.isBlank() ? &quot; (detached)&quot; : &quot; on &quot; + branchNow);</span>
+<span class="pc bpc" id="L530" title="1 of 2 branches missed.">            if (!head.equals(assessment.preHead())) {</span>
+<span class="nc bnc" id="L531" title="All 2 branches missed.">                state = (aborted.isPresent() ? aborted.get() + &quot; aborted, but &quot; : &quot;&quot;)</span>
+                        + label + &quot; is at &quot; + where + &quot;, not where it was (&quot;
+<span class="nc" id="L533">                        + shorten(assessment.preHead()) + &quot;) — check it&quot;;</span>
+<span class="pc bpc" id="L534" title="1 of 2 branches missed.">            } else if (aborted.isPresent()) {</span>
+<span class="fc" id="L535">                state = aborted.get() + &quot; aborted; &quot; + label</span>
+                        + &quot; is back where it was, at &quot; + where;
+            } else {
+<span class="nc" id="L538">                state = label + &quot; unchanged, at &quot; + where;</span>
+            }
+<span class="nc" id="L540">        } catch (MojoException abortFailure) {</span>
+<span class="nc" id="L541">            state = &quot;could NOT abort — &quot; + label + &quot; is mid-rebase; run &quot;</span>
+                    + &quot;`git rebase --abort` there: &quot;
+<span class="nc" id="L543">                    + firstLine(abortFailure.getMessage());</span>
+<span class="fc" id="L544">        }</span>
+
+<span class="fc" id="L546">        String msg = &quot;pull (&quot; + strategy.label + &quot;) stopped: &quot; + why + &quot;; &quot;</span>
+                + state;
+<span class="fc" id="L548">        getLog().warn(Ansi.red(&quot;  ✗ &quot;) + label + &quot; — &quot; + msg);</span>
+<span class="fc" id="L549">        return PullRow.failure(label, assessment.branch(), msg,</span>
+<span class="fc" id="L550">                buildRetryCommand(label, atCwd, strategy));</span>
+    }
+
+    /**
+     * The line of git's output that says why a command stopped — the
+     * first {@code CONFLICT}, {@code error:} or {@code fatal:} line, else
+     * the first line.
+     */
+    private static String gitReason(String message) {
+<span class="nc" id="L559">        String text = String.valueOf(message);</span>
+<span class="nc bnc" id="L560" title="All 2 branches missed.">        for (String line : text.split(&quot;\n&quot;)) {</span>
+<span class="nc" id="L561">            String trimmed = line.strip();</span>
+<span class="nc bnc" id="L562" title="All 4 branches missed.">            if (trimmed.startsWith(&quot;CONFLICT&quot;) || trimmed.startsWith(&quot;error:&quot;)</span>
+<span class="nc bnc" id="L563" title="All 2 branches missed.">                    || trimmed.startsWith(&quot;fatal:&quot;)) {</span>
+<span class="nc" id="L564">                return trimmed;</span>
+            }
+        }
+<span class="nc" id="L567">        return firstLine(text);</span>
+    }
+
+    private static String firstLine(String message) {
+<span class="fc" id="L571">        String text = String.valueOf(message).strip();</span>
+<span class="fc" id="L572">        int nl = text.indexOf('\n');</span>
+<span class="pc bpc" id="L573" title="1 of 2 branches missed.">        return nl &lt; 0 ? text : text.substring(0, nl).strip();</span>
+    }
+
+    /**
+     * The pull by hand, for the report's retry block. Without a strategy
+     * (the repository could not be assessed) it is
+     * {@code git pull --rebase=merges}, which never flattens local merges
+     * and on a linear history does what {@code --rebase} does.
+     */
+    private static String buildRetryCommand(String label, boolean atCwd,
+                                            Strategy strategy) {
+<span class="fc bfc" id="L584" title="All 2 branches covered.">        String command = strategy == null</span>
+<span class="fc" id="L585">                ? Strategy.REBASE_MERGES.command : strategy.command;</span>
+<span class="fc bfc" id="L586" title="All 2 branches covered.">        if (atCwd) {</span>
+<span class="fc" id="L587">            return command;</span>
+        }
+<span class="fc" id="L589">        return &quot;(cd &quot; + label + &quot; &amp;&amp; &quot; + command + &quot;)&quot;;</span>
+    }
+
+    private static String buildSetUpstreamCommand(String label, String branch,
+                                                  boolean atCwd) {
+<span class="fc bfc" id="L594" title="All 2 branches covered.">        if (atCwd) {</span>
+<span class="fc" id="L595">            return &quot;git push -u origin &quot; + branch;</span>
+        }
+<span class="fc" id="L597">        return &quot;(cd &quot; + label + &quot; &amp;&amp; git push -u origin &quot; + branch + &quot;)&quot;;</span>
+    }
+
+    private List&lt;String&gt; safeCommitLog(File dir, String base, String head) {
+        try {
+<span class="fc" id="L602">            return VcsOperations.commitLog(dir, base, head);</span>
+<span class="nc" id="L603">        } catch (MojoException e) {</span>
+<span class="nc" id="L604">            getLog().debug(&quot;Could not compute commit log &quot; + base</span>
+<span class="nc" id="L605">                    + &quot;..&quot; + head + &quot;: &quot; + e.getMessage());</span>
+<span class="nc" id="L606">            return List.of();</span>
+        }
+    }
+
+    private static String shorten(String sha) {
+<span class="pc bpc" id="L611" title="2 of 4 branches missed.">        if (sha == null || sha.length() &lt;= 7) return sha;</span>
+<span class="fc" id="L612">        return sha.substring(0, 7);</span>
+    }
+
+    private static List&lt;String&gt; capCommitSubjects(List&lt;String&gt; commits) {
+<span class="pc bpc" id="L616" title="1 of 2 branches missed.">        if (commits.isEmpty()) return List.of();</span>
+<span class="fc" id="L617">        int max = Math.min(5, commits.size());</span>
+<span class="fc" id="L618">        List&lt;String&gt; capped = new ArrayList&lt;&gt;(max);</span>
+<span class="fc bfc" id="L619" title="All 2 branches covered.">        for (int i = 0; i &lt; max; i++) {</span>
+<span class="fc" id="L620">            String line = commits.get(i);</span>
+<span class="fc" id="L621">            int sp = line.indexOf(' ');</span>
+<span class="pc bpc" id="L622" title="1 of 2 branches missed.">            capped.add(sp &gt;= 0 ? line.substring(sp + 1) : line);</span>
+        }
+<span class="fc" id="L624">        return capped;</span>
+    }
+
+    /**
+     * Render the pull markdown report — Subprojects table with the
+     * per-subproject SHA delta and a Merged commits section listing
+     * subjects (#541). Failures and no-upstream cases both get a
+     * copy-pasteable recovery command (drafts-actionable-remediation).
+     */
+    private String buildPullReport(List&lt;PullRow&gt; rows, String summary) {
+<span class="fc" id="L634">        GoalReportBuilder report = new GoalReportBuilder();</span>
+<span class="fc" id="L635">        report.paragraph(&quot;**Result:** &quot; + summary + &quot;.&quot;);</span>
+
+<span class="fc" id="L637">        List&lt;String[]&gt; tableRows = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L638" title="All 2 branches covered.">        for (PullRow r : rows) {</span>
+            String shaDelta;
+            String commits;
+<span class="fc bfc" id="L641" title="All 3 branches covered.">            switch (r.outcome) {</span>
+                case PULLED -&gt; {
+<span class="fc" id="L643">                    shaDelta = &quot;`&quot; + shorten(r.preHead) + &quot;`..`&quot;</span>
+<span class="fc" id="L644">                            + shorten(r.postHead) + &quot;`&quot;;</span>
+<span class="fc" id="L645">                    commits = String.valueOf(r.commitCount);</span>
+<span class="fc" id="L646">                }</span>
+                case UP_TO_DATE -&gt; {
+<span class="fc" id="L648">                    shaDelta = &quot;`&quot; + shorten(r.preHead) + &quot;`&quot;;</span>
+<span class="fc" id="L649">                    commits = &quot;0&quot;;</span>
+<span class="fc" id="L650">                }</span>
+                default -&gt; {
+<span class="fc" id="L652">                    shaDelta = &quot;—&quot;;</span>
+<span class="fc" id="L653">                    commits = &quot;—&quot;;</span>
+                }
+            }
+<span class="pc bpc" id="L656" title="1 of 5 branches missed.">            String status = switch (r.outcome) {</span>
+<span class="pc bpc" id="L657" title="1 of 2 branches missed.">                case PULLED -&gt; &quot;✓ pulled (&quot; + (r.strategy == null</span>
+<span class="pc" id="L658">                        ? &quot;?&quot; : r.strategy.label) + &quot;)&quot;;</span>
+<span class="fc bfc" id="L659" title="All 2 branches covered.">                case UP_TO_DATE -&gt; &quot;= up-to-date&quot; + (r.ahead &gt; 0</span>
+<span class="fc" id="L660">                        ? &quot; (&quot; + r.ahead + &quot; ahead)&quot; : &quot;&quot;);</span>
+<span class="fc" id="L661">                case NO_UPSTREAM -&gt; &quot;⚠ no upstream&quot;;</span>
+<span class="nc" id="L662">                case NOT_CLONED -&gt; &quot;not cloned&quot;;</span>
+<span class="fc" id="L663">                case FAILED -&gt; &quot;✗ failed&quot;;</span>
+            };
+<span class="fc" id="L665">            tableRows.add(new String[]{r.label, r.branch, shaDelta, commits, status});</span>
+<span class="fc" id="L666">        }</span>
+<span class="fc" id="L667">        report.section(&quot;Subprojects&quot;)</span>
+<span class="fc" id="L668">                .table(List.of(&quot;Subproject&quot;, &quot;Branch&quot;, &quot;SHA delta&quot;,</span>
+                        &quot;Commits&quot;, &quot;Status&quot;), tableRows);
+
+        // Detail: per-subproject subject lines for the actually-pulled ones.
+<span class="fc" id="L672">        List&lt;PullRow&gt; withSubjects = rows.stream()</span>
+<span class="fc bfc" id="L673" title="All 2 branches covered.">                .filter(r -&gt; r.outcome == Outcome.PULLED</span>
+<span class="pc bpc" id="L674" title="1 of 2 branches missed.">                        &amp;&amp; !r.subjects.isEmpty()).toList();</span>
+<span class="fc bfc" id="L675" title="All 2 branches covered.">        if (!withSubjects.isEmpty()) {</span>
+<span class="fc" id="L676">            report.section(&quot;Merged commits&quot;);</span>
+<span class="fc bfc" id="L677" title="All 2 branches covered.">            for (PullRow r : withSubjects) {</span>
+<span class="fc" id="L678">                report.bullet(&quot;**&quot; + r.label + &quot;** — `&quot;</span>
+<span class="fc" id="L679">                        + shorten(r.preHead) + &quot;`..`&quot;</span>
+<span class="fc" id="L680">                        + shorten(r.postHead) + &quot;`&quot;);</span>
+<span class="fc bfc" id="L681" title="All 2 branches covered.">                for (String s : r.subjects) {</span>
+<span class="fc" id="L682">                    report.bullet(&quot;    • &quot; + s);</span>
+<span class="fc" id="L683">                }</span>
+<span class="pc bpc" id="L684" title="1 of 2 branches missed.">                if (r.commitCount &gt; r.subjects.size()) {</span>
+<span class="nc" id="L685">                    report.bullet(&quot;    • +&quot; + (r.commitCount - r.subjects.size())</span>
+                            + &quot; more&quot;);
+                }
+<span class="fc" id="L688">            }</span>
+        }
+
+        // Subprojects whose branch has no upstream — copy-paste recovery.
+<span class="fc" id="L692">        List&lt;PullRow&gt; noUpstream = rows.stream()</span>
+<span class="fc bfc" id="L693" title="All 2 branches covered.">                .filter(r -&gt; r.outcome == Outcome.NO_UPSTREAM).toList();</span>
+<span class="fc bfc" id="L694" title="All 2 branches covered.">        if (!noUpstream.isEmpty()) {</span>
+<span class="fc" id="L695">            report.section(&quot;No upstream configured&quot;);</span>
+<span class="fc" id="L696">            report.paragraph(&quot;These subprojects' current branch has no &quot;</span>
+                    + &quot;tracking branch on `origin`. To set one and &quot;
+                    + &quot;establish a baseline:&quot;);
+<span class="fc" id="L699">            StringBuilder fix = new StringBuilder();</span>
+<span class="fc bfc" id="L700" title="All 2 branches covered.">            for (PullRow r : noUpstream) {</span>
+<span class="fc" id="L701">                fix.append(r.retryCommand).append(&quot;\n&quot;);</span>
+<span class="fc" id="L702">            }</span>
+<span class="fc" id="L703">            report.codeBlock(&quot;bash&quot;, fix.toString().stripTrailing());</span>
+        }
+
+<span class="fc" id="L706">        List&lt;PullRow&gt; failures = rows.stream()</span>
+<span class="fc bfc" id="L707" title="All 2 branches covered.">                .filter(r -&gt; r.outcome == Outcome.FAILED).toList();</span>
+<span class="fc bfc" id="L708" title="All 2 branches covered.">        if (!failures.isEmpty()) {</span>
+<span class="fc" id="L709">            report.section(&quot;Failures&quot;);</span>
+<span class="fc bfc" id="L710" title="All 2 branches covered.">            for (PullRow r : failures) {</span>
+<span class="fc" id="L711">                report.bullet(&quot;**&quot; + r.label + &quot;** — `&quot; + r.failureMessage + &quot;`&quot;);</span>
+<span class="fc" id="L712">            }</span>
+<span class="fc" id="L713">            StringBuilder retry = new StringBuilder();</span>
+<span class="fc bfc" id="L714" title="All 2 branches covered.">            for (PullRow r : failures) {</span>
+<span class="fc" id="L715">                retry.append(r.retryCommand).append(&quot;\n&quot;);</span>
+<span class="fc" id="L716">            }</span>
+<span class="fc" id="L717">            report.paragraph(&quot;Each failed repository was left where it &quot;</span>
+                    + &quot;was: a pull that stopped was aborted, never left &quot;
+                    + &quot;mid-rebase. To take the upstream's commits by hand, &quot;
+                    + &quot;resolving any conflicts:&quot;);
+<span class="fc" id="L721">            report.codeBlock(&quot;bash&quot;, retry.toString().stripTrailing());</span>
+        }
+
+<span class="fc" id="L724">        return report.build();</span>
+    }
+
+    /** Outcome state for a single subproject's pull attempt. */
+<span class="fc" id="L728">    enum Outcome {PULLED, UP_TO_DATE, NO_UPSTREAM, NOT_CLONED, FAILED}</span>
+
+    /**
+     * One row of per-subproject pull detail. Capture-once,
+     * render-many: the CLI log emits a one-line summary as work
+     * progresses; the markdown report consumes the full record at
+     * the end of the goal.
+     */
+<span class="fc" id="L736">    record PullRow(</span>
+            String label,
+            String branch,
+            Outcome outcome,
+            String preHead,
+            String postHead,
+            int commitCount,
+            List&lt;String&gt; subjects,
+            String failureMessage,
+            String retryCommand,
+            Strategy strategy,
+            int ahead) {
+
+        static PullRow pulled(String label, String branch, String preHead,
+                              String postHead, int commits,
+                              List&lt;String&gt; subjects, Strategy strategy) {
+<span class="fc" id="L752">            return new PullRow(label, branch, Outcome.PULLED, preHead, postHead,</span>
+                    commits, subjects, null, null, strategy, 0);
+        }
+
+        static PullRow pulledUnknown(String label, String branch,
+                                     Strategy strategy) {
+<span class="nc" id="L758">            return new PullRow(label, branch, Outcome.PULLED, null, null,</span>
+<span class="nc" id="L759">                    0, List.of(), null, null, strategy, 0);</span>
+        }
+
+        // An up-to-date repository may carry local commits not yet
+        // pushed; ahead counts them, and nothing in it was touched.
+        static PullRow upToDate(String label, String branch, String headSha,
+                                int ahead) {
+<span class="fc" id="L766">            return new PullRow(label, branch, Outcome.UP_TO_DATE,</span>
+<span class="fc" id="L767">                    headSha, headSha, 0, List.of(), null, null, null, ahead);</span>
+        }
+
+        // A NO_UPSTREAM row never also FAILS, so it reuses the
+        // retryCommand slot to carry its set-upstream recovery command.
+        static PullRow noUpstream(String label, String branch,
+                                  String recoveryCommand) {
+<span class="fc" id="L774">            return new PullRow(label, branch, Outcome.NO_UPSTREAM,</span>
+<span class="fc" id="L775">                    null, null, 0, List.of(), null, recoveryCommand, null, 0);</span>
+        }
+
+        static PullRow notCloned(String name) {
+<span class="nc" id="L779">            return new PullRow(name, &quot;—&quot;, Outcome.NOT_CLONED,</span>
+<span class="nc" id="L780">                    null, null, 0, List.of(), null, null, null, 0);</span>
+        }
+
+        static PullRow failure(String label, String branch, String message,
+                                String retry) {
+<span class="fc" id="L785">            return new PullRow(label, branch, Outcome.FAILED,</span>
+<span class="fc" id="L786">                    null, null, 0, List.of(), message, retry, null, 0);</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.15.202606040825</span></div></body></html>

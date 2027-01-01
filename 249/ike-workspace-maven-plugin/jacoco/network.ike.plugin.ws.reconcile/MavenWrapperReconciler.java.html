@@ -1,0 +1,193 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang=""><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="stylesheet" href="jacoco-resources/ike-theme.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>MavenWrapperReconciler.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><a href="../index.html" style="font-weight:bold;margin-right:8px">← Project Site</a> | <span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">IKE Workspace Maven Plugin</a> &gt; <a href="index.source.html" class="el_package">network.ike.plugin.ws.reconcile</a> &gt; <span class="el_source">MavenWrapperReconciler.java</span></div><h1>MavenWrapperReconciler.java</h1><pre class="source lang-java linenums">package network.ike.plugin.ws.reconcile;
+
+import network.ike.plugin.ws.MavenWrapper;
+import network.ike.plugin.ws.WsGoal;
+import network.ike.workspace.Defaults;
+import network.ike.workspace.Subproject;
+import org.apache.maven.api.plugin.MojoException;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Reconciler that keeps each subproject's Maven wrapper pinned to the
+ * workspace's declared Maven version (IKE-Network/ike-issues#701).
+ *
+ * &lt;p&gt;{@code workspace.yaml} declares {@code defaults.maven-version}
+ * (e.g. {@code 4.0.0-rc-5}); a subproject may override it with its own
+ * {@code maven-version}. Nothing previously enforced that a subproject's
+ * {@code .mvn/wrapper/maven-wrapper.properties} actually matches. A
+ * subproject onboarded with an older wrapper (e.g. {@code tinkar-schema}
+ * carrying Maven 3.9.11) silently stayed pinned to the wrong version,
+ * and {@code ws:scaffold-draft}/{@code -publish} then failed because the
+ * workspace enforcer requires Maven 4+.
+ *
+ * &lt;p&gt;This reconciler closes that gap: it reads the pinned version from
+ * each subproject's wrapper, compares it against the expected version
+ * (subproject override, else {@code defaults.maven-version}), reports
+ * drift in draft mode, and rewrites the {@code distributionUrl} (and the
+ * legacy {@code maven.version} key, when present) in publish mode.
+ *
+ * &lt;p&gt;It also keeps each wrapper downloading Maven from the IKE Nexus
+ * ({@link MavenWrapper#DISTRIBUTION_REPOSITORY}), never Maven Central
+ * (IKE-Network/ike-issues#1451): a {@code distributionUrl} naming any
+ * other repository is reported, and moved in publish mode with its
+ * version kept.
+ *
+ * &lt;p&gt;Scope is the &lt;em&gt;version&lt;/em&gt; only — {@link ScaffoldConventionReconciler}
+ * owns wrapper &lt;em&gt;presence&lt;/em&gt; (regenerating missing files and replacing
+ * the legacy custom launcher), but only for the workspace root and only
+ * when files are absent or legacy; it never re-pins the version of a
+ * well-formed subproject wrapper. The two reconcilers are complementary.
+ *
+ * &lt;p&gt;Subprojects without a wrapper file are skipped (no presence
+ * enforcement here). Idempotent: a second run is a no-op. Opt out with
+ * {@code -DupdateWrapper=false}.
+ *
+ * @see MavenWrapper#rewritePinnedVersion
+ * @see ScaffoldConventionReconciler
+ */
+public class MavenWrapperReconciler implements Reconciler {
+
+    /** Creates the reconciler. */
+<span class="fc" id="L58">    public MavenWrapperReconciler() {}</span>
+
+    @Override
+    public String dimension() {
+<span class="fc" id="L62">        return &quot;Maven wrapper version and download repository&quot;;</span>
+    }
+
+    @Override
+    public String optOutFlag() {
+<span class="fc" id="L67">        return &quot;updateWrapper&quot;;</span>
+    }
+
+    @Override
+    public DriftReport detect(WorkspaceContext ctx) {
+<span class="fc" id="L72">        List&lt;Change&gt; changes = computeChanges(ctx);</span>
+<span class="fc bfc" id="L73" title="All 2 branches covered.">        if (changes.isEmpty()) {</span>
+<span class="fc" id="L74">            return DriftReport.noDrift(dimension());</span>
+        }
+<span class="fc" id="L76">        List&lt;String&gt; detail = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L77" title="All 2 branches covered.">        for (Change c : changes) {</span>
+<span class="fc bfc" id="L78" title="All 2 branches covered.">            detail.add(c.repository()</span>
+<span class="fc" id="L79">                    ? c.name() + &quot;: download Maven from &quot; + c.expected()</span>
+<span class="fc" id="L80">                            + &quot; (now &quot; + c.actual() + &quot;)&quot;</span>
+<span class="fc" id="L81">                    : c.name() + &quot;: &quot; + c.actual() + &quot; → &quot; + c.expected());</span>
+<span class="fc" id="L82">        }</span>
+<span class="fc" id="L83">        String summary = changes.size()</span>
+                + &quot; wrapper change(s): wrong Maven version or download repository&quot;;
+<span class="fc" id="L85">        String action = &quot;rewrite each subproject's maven-wrapper.properties &quot;</span>
+                + &quot;to the workspace Maven version and the IKE Nexus on &quot;
+                + &quot;scaffold-publish&quot;;
+<span class="fc" id="L88">        String optOut = &quot;mvn &quot; + WsGoal.SCAFFOLD_PUBLISH.qualified()</span>
+<span class="fc" id="L89">                + &quot; -D&quot; + optOutFlag() + &quot;=false&quot;;</span>
+<span class="fc" id="L90">        return new DriftReport(dimension(), true, summary, detail,</span>
+                action, optOut);
+    }
+
+    @Override
+    public void apply(WorkspaceContext ctx) {
+<span class="fc bfc" id="L96" title="All 2 branches covered.">        if (ctx.options().isOptedOut(optOutFlag())) {</span>
+<span class="fc" id="L97">            ctx.log().info(&quot;  &quot; + dimension() + &quot;: skipped (opted out via -D&quot;</span>
+<span class="fc" id="L98">                    + optOutFlag() + &quot;=false)&quot;);</span>
+<span class="fc" id="L99">            return;</span>
+        }
+<span class="fc" id="L101">        List&lt;Change&gt; changes = computeChanges(ctx);</span>
+<span class="fc bfc" id="L102" title="All 2 branches covered.">        if (changes.isEmpty()) {</span>
+<span class="fc" id="L103">            return;</span>
+        }
+<span class="fc" id="L105">        int rewritten = 0;</span>
+<span class="fc bfc" id="L106" title="All 2 branches covered.">        for (Change c : changes) {</span>
+<span class="fc" id="L107">            Path dir = new File(ctx.workspaceRoot(), c.name()).toPath();</span>
+            try {
+<span class="fc bfc" id="L109" title="All 2 branches covered.">                boolean changed = c.repository()</span>
+<span class="fc" id="L110">                        ? MavenWrapper.rewriteDistributionRepository(dir)</span>
+<span class="fc" id="L111">                        : MavenWrapper.rewritePinnedVersion(dir, c.expected());</span>
+<span class="pc bpc" id="L112" title="1 of 2 branches missed.">                if (changed) {</span>
+<span class="fc" id="L113">                    rewritten++;</span>
+                }
+<span class="nc" id="L115">            } catch (IOException e) {</span>
+<span class="nc" id="L116">                throw new MojoException(&quot;Maven wrapper reconciliation failed &quot;</span>
+<span class="nc" id="L117">                        + &quot;for &quot; + c.name() + &quot;: &quot; + e.getMessage(), e);</span>
+<span class="fc" id="L118">            }</span>
+<span class="fc" id="L119">        }</span>
+<span class="fc" id="L120">        ctx.log().info(&quot;  &quot; + dimension() + &quot;: made &quot; + rewritten</span>
+                + &quot; wrapper change(s)&quot;);
+<span class="fc" id="L122">    }</span>
+
+    // ── Change computation (shared by detect and apply) ─────────────
+
+    /**
+     * One subproject's wrapper drift: either its pinned Maven version or
+     * the repository it downloads Maven from.
+     *
+     * @param name       the subproject name
+     * @param actual     the version (or repository) its wrapper names now
+     * @param expected   the version (or repository) it should name
+     * @param repository true for download-repository drift, false for
+     *                   version drift
+     */
+<span class="fc" id="L136">    private record Change(String name, String actual, String expected,</span>
+                          boolean repository) {}
+
+    /**
+     * Compute the wrapper-version drift across all subprojects. The
+     * expected version is the subproject's own {@code maven-version}
+     * override when set, otherwise {@code defaults.maven-version}.
+     * Subprojects with no wrapper file or an unreadable wrapper are
+     * skipped; version drift is checked only where an expected version
+     * is declared. A wrapper whose {@code distributionUrl} names a
+     * repository other than the IKE Nexus is reported as well.
+     *
+     * @param ctx the workspace context
+     * @return the list of drifted subprojects (empty when converged)
+     */
+    private List&lt;Change&gt; computeChanges(WorkspaceContext ctx) {
+<span class="fc" id="L152">        Defaults defaults = ctx.graph().manifest().defaults();</span>
+        String defaultVersion =
+<span class="pc bpc" id="L154" title="1 of 2 branches missed.">                defaults != null ? defaults.mavenVersion() : null;</span>
+
+<span class="fc" id="L156">        List&lt;Change&gt; changes = new ArrayList&lt;&gt;();</span>
+        for (Map.Entry&lt;String, Subproject&gt; entry
+<span class="fc bfc" id="L158" title="All 2 branches covered.">                : ctx.graph().manifest().subprojects().entrySet()) {</span>
+<span class="fc" id="L159">            String name = entry.getKey();</span>
+<span class="fc" id="L160">            String override = entry.getValue().mavenVersion();</span>
+<span class="pc bpc" id="L161" title="1 of 4 branches missed.">            String expected = (override != null &amp;&amp; !override.isBlank())</span>
+<span class="fc" id="L162">                    ? override : defaultVersion;</span>
+<span class="fc" id="L163">            Path dir = new File(ctx.workspaceRoot(), name).toPath();</span>
+<span class="fc" id="L164">            Path props = dir.resolve(&quot;.mvn&quot;).resolve(&quot;wrapper&quot;)</span>
+<span class="fc" id="L165">                    .resolve(&quot;maven-wrapper.properties&quot;);</span>
+<span class="fc bfc" id="L166" title="All 2 branches covered.">            if (!Files.exists(props)) {</span>
+<span class="fc" id="L167">                continue;</span>
+            }
+            String actual;
+            String repository;
+            try {
+<span class="fc" id="L172">                actual = MavenWrapper.readPinnedVersion(dir);</span>
+<span class="fc" id="L173">                repository = MavenWrapper.readDistributionRepository(dir);</span>
+<span class="nc" id="L174">            } catch (IOException e) {</span>
+<span class="nc" id="L175">                ctx.log().warn(&quot;  &quot; + name + &quot;: cannot read wrapper — &quot;</span>
+<span class="nc" id="L176">                        + e.getMessage());</span>
+<span class="nc" id="L177">                continue;</span>
+<span class="fc" id="L178">            }</span>
+<span class="pc bpc" id="L179" title="3 of 6 branches missed.">            if (expected != null &amp;&amp; !expected.isBlank()</span>
+<span class="pc bpc" id="L180" title="1 of 2 branches missed.">                    &amp;&amp; actual != null &amp;&amp; !actual.isBlank()</span>
+<span class="fc bfc" id="L181" title="All 2 branches covered.">                    &amp;&amp; !expected.equals(actual)) {</span>
+<span class="fc" id="L182">                changes.add(new Change(name, actual, expected, false));</span>
+            }
+<span class="pc bpc" id="L184" title="1 of 2 branches missed.">            if (repository != null</span>
+<span class="fc bfc" id="L185" title="All 2 branches covered.">                    &amp;&amp; !MavenWrapper.DISTRIBUTION_REPOSITORY.equals(repository)) {</span>
+<span class="fc" id="L186">                changes.add(new Change(name, repository,</span>
+                        MavenWrapper.DISTRIBUTION_REPOSITORY, true));
+            }
+<span class="fc" id="L189">        }</span>
+<span class="fc" id="L190">        return changes;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.15.202606040825</span></div></body></html>
